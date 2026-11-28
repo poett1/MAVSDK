@@ -181,8 +181,9 @@ public:
      * @brief Enable time synchronization using the TIMESYNC messages.
      *
      * Sends TIMESYNC requests and estimates the offset and drift of the autopilot clock
-     * against the local `std::chrono::steady_clock` (`CLOCK_MONOTONIC` on Linux). See
-     * timesync_status().
+     * against the Mavsdk instance's local time base: `std::chrono::steady_clock`
+     * (`CLOCK_MONOTONIC` on Linux), unless a steady time source was passed to the Mavsdk
+     * constructor. See timesync_status().
      *
      * After the autopilot (re)connects, requests go out at about 10 Hz for 10 to 30 s, until
      * the uncertainty is down to 2 ms, then at about 1 Hz. Each interval gets a random extra
@@ -200,10 +201,13 @@ public:
      * the last minute with the widest margin, not the round-trip midpoint, which is off by
      * half of any time the autopilot holds the request before stamping it (up to a whole
      * main loop on ArduPilot). `uncertainty_ns` covers every line that still fits.
+     *
+     * Local times are in the Mavsdk instance's local time base: std::chrono::steady_clock,
+     * unless a steady time source was passed to the Mavsdk constructor.
      */
     struct TimesyncStatus {
         bool valid{false}; /**< @brief Enough round trips for an estimate. */
-        int64_t local_time_ns{0}; /**< @brief steady_clock time the offset refers to, in ns. */
+        int64_t local_time_ns{0}; /**< @brief Local time the offset refers to, in ns. */
         int64_t offset_ns{0}; /**< @brief Autopilot minus local time at local_time_ns, in ns. */
         double drift_ppm{0.0}; /**< @brief How much faster the autopilot clock runs, in ppm. */
         int64_t uncertainty_ns{0}; /**< @brief Farthest the true offset can be, at local_time_ns. */
@@ -220,20 +224,27 @@ public:
     TimesyncStatus timesync_status() const;
 
     /**
-     * @brief Convert a local steady_clock time to autopilot time.
+     * @brief Convert a local time to autopilot time.
      *
-     * @param local_time_ns `std::chrono::steady_clock` time in ns since its epoch
-     * (`CLOCK_MONOTONIC` on Linux).
+     * The local time is in the Mavsdk instance's local time base: by default
+     * `std::chrono::steady_clock` (`CLOCK_MONOTONIC` on Linux), or the steady time source
+     * passed to the Mavsdk constructor.
+     *
+     * @param local_time_ns local time in ns since the epoch of that time base.
      * @return the autopilot time in ns (the clock it uses in TIMESYNC, its boot time for
      * ArduPilot and PX4), or nothing while timesync_status() is not valid.
      */
     std::optional<int64_t> local_to_autopilot_time_ns(int64_t local_time_ns) const;
 
     /**
-     * @brief Convert an autopilot time to local steady_clock time.
+     * @brief Convert an autopilot time to local time.
+     *
+     * The local time is in the Mavsdk instance's local time base: by default
+     * `std::chrono::steady_clock` (`CLOCK_MONOTONIC` on Linux), or the steady time source
+     * passed to the Mavsdk constructor.
      *
      * @param autopilot_time_ns autopilot time in ns, e.g. a MAVLink `time_usec` times 1000.
-     * @return the `std::chrono::steady_clock` time in ns since its epoch, or nothing while
+     * @return the local time in ns since the epoch of that time base, or nothing while
      * timesync_status() is not valid.
      */
     std::optional<int64_t> autopilot_to_local_time_ns(int64_t autopilot_time_ns) const;

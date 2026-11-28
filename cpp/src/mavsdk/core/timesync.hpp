@@ -22,7 +22,8 @@ public:
 
     void enable();
 
-    // Thread-safe snapshot of the current estimate. The local clock is steady_clock.
+    // Thread-safe snapshot of the current estimate. The local clock is the instance's
+    // Time::steady_time(): steady_clock, unless a steady time source was installed.
     TimesyncEstimator::Estimate estimate() const;
 
     Timesync(const Timesync&) = delete;

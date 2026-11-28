@@ -180,6 +180,7 @@
         * [class Shell](cpp/api_reference/classmavsdk_1_1_shell.md)
             * [struct Receive](cpp/api_reference/structmavsdk_1_1_shell_1_1_receive.md)
         * [class System](cpp/api_reference/classmavsdk_1_1_system.md)
+            * [struct System::TimesyncStatus](cpp/api_reference/structmavsdk_1_1_system_1_1_timesync_status.md)
         * [class Telemetry](cpp/api_reference/classmavsdk_1_1_telemetry.md)
             * [struct AccelerationFrd](cpp/api_reference/structmavsdk_1_1_telemetry_1_1_acceleration_frd.md)
             * [struct ActuatorControlTarget](cpp/api_reference/structmavsdk_1_1_telemetry_1_1_actuator_control_target.md)
