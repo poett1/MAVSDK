@@ -98,6 +98,14 @@ TEST(TimesyncSchedule, FastWithJitterAfterStart)
     EXPECT_GT(highest, TimesyncSchedule::FAST_INTERVAL_S + TimesyncSchedule::JITTER_S - 0.002);
 }
 
+TEST(TimesyncSchedule, LeavesFastPhaseAfterAJumpAcrossTheSignedRange)
+{
+    TimesyncSchedule schedule(1);
+    schedule.restart(-5'000'000'000'000'000'000);
+    EXPECT_GE(schedule.next_interval_s(5'000'000'000'000'000'000, {}), 1.0);
+    EXPECT_FALSE(schedule.fast());
+}
+
 TEST(TimesyncSchedule, StaysFastForTheMinimumEvenWhenGood)
 {
     TimesyncSchedule schedule(1);

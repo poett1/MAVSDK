@@ -7,6 +7,39 @@
 
 namespace mavsdk {
 
+namespace {
+
+constexpr auto min_ns = std::numeric_limits<int64_t>::min();
+constexpr auto max_ns = std::numeric_limits<int64_t>::max();
+
+bool difference_fits(int64_t lhs, int64_t rhs)
+{
+    return (rhs <= 0 || lhs >= min_ns + rhs) && (rhs >= 0 || lhs <= max_ns + rhs);
+}
+
+bool sum_fits(int64_t lhs, int64_t rhs)
+{
+    return (rhs <= 0 || lhs <= max_ns - rhs) && (rhs >= 0 || lhs >= min_ns - rhs);
+}
+
+// Subtract before converting to double to keep small differences exact even when
+// the absolute timestamps or offsets are far from zero.
+double relative_ns(int64_t lhs, int64_t rhs)
+{
+    if (lhs >= rhs) {
+        return static_cast<double>(static_cast<uint64_t>(lhs) - static_cast<uint64_t>(rhs));
+    }
+    return -static_cast<double>(static_cast<uint64_t>(rhs) - static_cast<uint64_t>(lhs));
+}
+
+bool fits_int64(double ns)
+{
+    constexpr double limit = -static_cast<double>(min_ns);
+    return ns >= -limit && ns < limit;
+}
+
+} // namespace
+
 TimesyncEstimator::TimesyncEstimator(int64_t window_ns) : _window_ns(window_ns) {}
 
 void TimesyncEstimator::set_local_resolution_ns(int64_t resolution_ns)
@@ -32,12 +65,15 @@ void TimesyncEstimator::reset()
 
 void TimesyncEstimator::add(const Exchange& exchange)
 {
-    if (exchange.local_recv_ns < exchange.local_send_ns) {
+    if (exchange.local_recv_ns < exchange.local_send_ns ||
+        !difference_fits(exchange.remote_ns, exchange.local_send_ns) ||
+        !difference_fits(exchange.remote_ns, exchange.local_recv_ns)) {
         return;
     }
     _exchanges.push_back(exchange);
     while (!_exchanges.empty() &&
-           _exchanges.back().local_send_ns - _exchanges.front().local_send_ns > _window_ns) {
+           relative_ns(exchange.local_send_ns, _exchanges.front().local_send_ns) >
+               static_cast<double>(_window_ns)) {
         _exchanges.pop_front();
     }
     update();
@@ -75,12 +111,10 @@ void TimesyncEstimator::interval(double drift_ppm, double& lo, double& hi, size_
     for (auto it = _exchanges.begin() + static_cast<std::ptrdiff_t>(first); it != _exchanges.end();
          ++it) {
         const auto& e = *it;
-        const double t_send = static_cast<double>(e.local_send_ns - _ref_ns);
-        const double t_recv = static_cast<double>(e.local_recv_ns - _ref_ns);
-        lo = std::max(
-            lo, static_cast<double>(e.remote_ns - e.local_recv_ns - _base_ns) - rate * t_recv);
-        hi = std::min(
-            hi, static_cast<double>(e.remote_ns - e.local_send_ns - _base_ns) - rate * t_send);
+        const double t_send = relative_ns(e.local_send_ns, _ref_ns);
+        const double t_recv = relative_ns(e.local_recv_ns, _ref_ns);
+        lo = std::max(lo, relative_ns(e.remote_ns - e.local_recv_ns, _base_ns) - rate * t_recv);
+        hi = std::min(hi, relative_ns(e.remote_ns - e.local_send_ns, _base_ns) - rate * t_send);
     }
     // Every stamp is a whole number of nanoseconds, so each bound can be off by up to
     // ROUNDING_NS, and by the local resolution if the local clock is coarser (see
@@ -165,15 +199,13 @@ std::optional<double> TimesyncEstimator::exact_drift(size_t first) const
     if (oldest == _exchanges.end() || newest.base() - 1 == oldest) {
         return std::nullopt;
     }
-    // Both differences are whole nanoseconds and the window is minutes long, so they and
-    // their ratio are exact or correctly rounded in double.
-    const int64_t dt = newest->local_send_ns - oldest->local_send_ns;
-    const int64_t d_offset =
-        (newest->remote_ns - newest->local_send_ns) - (oldest->remote_ns - oldest->local_send_ns);
+    const double dt = relative_ns(newest->local_send_ns, oldest->local_send_ns);
     if (dt <= 0) {
         return std::nullopt;
     }
-    const double drift_ppm = static_cast<double>(d_offset) * 1e6 / static_cast<double>(dt);
+    const double d_offset = relative_ns(
+        newest->remote_ns - newest->local_send_ns, oldest->remote_ns - oldest->local_send_ns);
+    const double drift_ppm = d_offset * 1e6 / dt;
     if (std::abs(drift_ppm) > MAX_DRIFT_PPM) {
         return std::nullopt;
     }
@@ -276,16 +308,23 @@ void TimesyncEstimator::update()
         reach = std::max({reach, centre - lo_min, hi_max - centre});
     }
 
+    const double rounded_centre = std::round(centre);
+    // Round up and include the rounding of the offset to cover every fitting line.
+    const double uncertainty = std::ceil(reach + std::abs(rounded_centre - centre));
+    _estimate = {};
     _estimate.exchanges = static_cast<uint32_t>(_exchanges.size());
+    if (!fits_int64(rounded_centre) || !fits_int64(uncertainty)) {
+        return;
+    }
+    const auto correction = static_cast<int64_t>(rounded_centre);
+    if (!sum_fits(_base_ns, correction)) {
+        return;
+    }
     _estimate.valid = _estimate.exchanges >= MIN_EXCHANGES;
     _estimate.local_ns = _ref_ns;
-    const double rounded_centre = std::round(centre);
-    _estimate.offset_ns = _base_ns + static_cast<int64_t>(rounded_centre);
+    _estimate.offset_ns = _base_ns + correction;
     _estimate.drift_ppm = drift_ppm;
-    // Rounded up, and including the rounding of the offset, so that it still covers every
-    // fitting line from the whole-nanosecond offset_ns.
-    _estimate.uncertainty_ns =
-        static_cast<int64_t>(std::ceil(reach + std::abs(rounded_centre - centre)));
+    _estimate.uncertainty_ns = static_cast<int64_t>(uncertainty);
 }
 
 void TimesyncEstimator::set_reference()

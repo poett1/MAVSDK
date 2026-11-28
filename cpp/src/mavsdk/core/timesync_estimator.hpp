@@ -50,6 +50,8 @@ public:
 
     explicit TimesyncEstimator(int64_t window_ns = DEFAULT_WINDOW_NS);
 
+    // Ignore exchanges whose timestamp order is invalid or whose offset bounds cannot
+    // be represented as signed nanoseconds.
     void add(const Exchange& exchange);
     void reset();
     // The step of the local clock (e.g. a simulated clock that advances in whole

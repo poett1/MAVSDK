@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 #include <iterator>
+#include <limits>
 #include <random>
 #include <vector>
 
@@ -89,6 +90,40 @@ TEST(TimesyncEstimator, TrueOffsetWithinUncertaintyDespiteAsymmetricLink)
     EXPECT_GT(worst_midpoint_error, 5 * ms);
     EXPECT_LT(worst_error, 1 * ms);
     EXPECT_NEAR(estimator.estimate().drift_ppm, 860.0, 20.0);
+}
+
+TEST(TimesyncEstimator, IgnoresExchangesWithAnUnrepresentableOffset)
+{
+    TimesyncEstimator estimator;
+    const int64_t near_min = std::numeric_limits<int64_t>::min() + 2 * s;
+    const int64_t near_max = std::numeric_limits<int64_t>::max() - 2 * s;
+    estimator.add({near_min, 5 * s, near_min});
+    estimator.add({near_max, -5 * s, near_max});
+    EXPECT_EQ(estimator.estimate().exchanges, 0u);
+    EXPECT_FALSE(estimator.estimate().valid);
+
+    // The same local epoch still works when the offset fits in int64_t.
+    for (int64_t i = 0; i < 3; ++i) {
+        estimator.add({near_min + i, -s + i, near_min + i});
+    }
+    ASSERT_TRUE(estimator.estimate().valid);
+    EXPECT_EQ(estimator.estimate().offset_ns, -s - near_min);
+
+    // An exchange with only one unrepresentable bound is also ignored.
+    estimator.add({near_min + 3, 5 * s, 5 * s});
+    EXPECT_EQ(estimator.estimate().exchanges, 3u);
+    EXPECT_EQ(estimator.estimate().offset_ns, -s - near_min);
+}
+
+TEST(TimesyncEstimator, DropsOldExchangesAfterAJumpAcrossTheSignedRange)
+{
+    TimesyncEstimator estimator;
+    constexpr int64_t start = -5'000'000'000'000'000'000;
+    constexpr int64_t finish = 5'000'000'000'000'000'000;
+    estimator.add({start, start, start});
+    estimator.add({finish, finish, finish});
+    EXPECT_EQ(estimator.estimate().exchanges, 1u);
+    EXPECT_EQ(estimator.estimate().local_ns, finish);
 }
 
 TEST(TimesyncEstimator, ConvergesWithMoreExchanges)
