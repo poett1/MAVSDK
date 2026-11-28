@@ -1,10 +1,16 @@
 #include "call_every_handler.hpp"
+#include "mavlink_include.hpp"
 #include "mavsdk.hpp"
 #include "mavsdk_time.hpp"
 #include "timeout_handler.hpp"
 
+#include <array>
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
+#include <deque>
+#include <mutex>
+#include <optional>
 #include <thread>
 #include <gtest/gtest.h>
 
@@ -209,4 +215,170 @@ TEST(TimeSource, TimerPollWaitsWhileTheSourceStandsAtADeadline)
     // Once the source passes the deadline, the tick runs.
     now_ns += 1;
     EXPECT_TRUE(heartbeats.wait_for_more_than(before, 50ms));
+}
+
+namespace {
+
+// Plays an autopilot on a raw:// connection that shares the Mavsdk instance's time source,
+// and answers its TIMESYNC requests within the same tick of that clock.
+class SharedClockAutopilot {
+public:
+    SharedClockAutopilot(Mavsdk& mavsdk, int64_t offset_ns) : _mavsdk(mavsdk), _offset_ns(offset_ns)
+    {
+        _raw_handle = _mavsdk.subscribe_raw_bytes_to_be_sent(
+            [this](const char* bytes, size_t length) { on_sent(bytes, length); });
+        _json_handle =
+            _mavsdk.subscribe_incoming_messages_json([this](Mavsdk::MavlinkMessage message) {
+                if (message.message_name == "HEARTBEAT") {
+                    ++_heartbeats_received;
+                }
+                return true;
+            });
+    }
+
+    ~SharedClockAutopilot()
+    {
+        _mavsdk.unsubscribe_incoming_messages_json(_json_handle);
+        _mavsdk.unsubscribe_raw_bytes_to_be_sent(_raw_handle);
+    }
+
+    // Sends a HEARTBEAT and waits until the instance has handled it. Messages are handled
+    // in order, so everything passed in before has been handled as well.
+    bool heartbeat()
+    {
+        const int before = _heartbeats_received.load();
+        mavlink_message_t message;
+        mavlink_msg_heartbeat_pack_chan(
+            SYSTEM_ID,
+            COMPONENT_ID,
+            CHANNEL,
+            &message,
+            MAV_TYPE_QUADROTOR,
+            MAV_AUTOPILOT_GENERIC,
+            0,
+            0,
+            MAV_STATE_ACTIVE);
+        send(message);
+        const auto deadline = std::chrono::steady_clock::now() + 1s;
+        while (std::chrono::steady_clock::now() < deadline) {
+            if (_heartbeats_received.load() > before) {
+                return true;
+            }
+            std::this_thread::sleep_for(1ms);
+        }
+        return false;
+    }
+
+    // Waits (wall time) for a TIMESYNC request stamped at local time ts1_ns and answers it
+    // as an autopilot whose clock is offset_ns ahead of the shared clock, without letting
+    // that clock advance in between. Returns whether a request came.
+    bool answer_request_at(int64_t ts1_ns)
+    {
+        std::unique_lock<std::mutex> lock(_mutex);
+        const bool found = _cv.wait_for(lock, 1s, [&]() {
+            while (!_requests.empty() && _requests.front() != ts1_ns) {
+                _requests.pop_front();
+            }
+            return !_requests.empty();
+        });
+        if (!found) {
+            return false;
+        }
+        _requests.pop_front();
+        lock.unlock();
+
+        mavlink_message_t message;
+        mavlink_msg_timesync_pack_chan(
+            SYSTEM_ID, COMPONENT_ID, CHANNEL, &message, ts1_ns + _offset_ns, ts1_ns, 0, 0);
+        send(message);
+        return true;
+    }
+
+private:
+    static constexpr uint8_t SYSTEM_ID = 1;
+    static constexpr uint8_t COMPONENT_ID = MAV_COMP_ID_AUTOPILOT1;
+    static constexpr uint8_t CHANNEL = MAVLINK_COMM_NUM_BUFFERS - 1;
+
+    void send(const mavlink_message_t& message)
+    {
+        std::array<uint8_t, MAVLINK_MAX_PACKET_LEN> buffer{};
+        const auto length = mavlink_msg_to_send_buffer(buffer.data(), &message);
+        _mavsdk.pass_received_raw_bytes(reinterpret_cast<const char*>(buffer.data()), length);
+    }
+
+    void on_sent(const char* bytes, size_t length)
+    {
+        // Own parser state: each callback carries whole messages.
+        mavlink_message_t buffer{};
+        mavlink_status_t buffer_status{};
+        mavlink_message_t message{};
+        mavlink_status_t status{};
+        for (size_t i = 0; i < length; ++i) {
+            if (mavlink_frame_char_buffer(
+                    &buffer, &buffer_status, static_cast<uint8_t>(bytes[i]), &message, &status) !=
+                    MAVLINK_FRAMING_OK ||
+                message.msgid != MAVLINK_MSG_ID_TIMESYNC) {
+                continue;
+            }
+            mavlink_timesync_t timesync{};
+            mavlink_msg_timesync_decode(&message, &timesync);
+            if (timesync.tc1 == 0) {
+                std::lock_guard<std::mutex> lock(_mutex);
+                _requests.push_back(timesync.ts1);
+                _cv.notify_all();
+            }
+        }
+    }
+
+    Mavsdk& _mavsdk;
+    const int64_t _offset_ns;
+    Mavsdk::RawBytesHandle _raw_handle{};
+    Mavsdk::InterceptJsonHandle _json_handle{};
+    std::atomic<int> _heartbeats_received{0};
+    std::mutex _mutex{};
+    std::condition_variable _cv{};
+    std::deque<int64_t> _requests{};
+};
+
+} // namespace
+
+TEST(TimeSource, TimesyncFitsRepliesWithinOneTickOfASharedClock)
+{
+    std::atomic<int64_t> now_ns{100'000'000'000};
+    Mavsdk mavsdk{Mavsdk::Configuration{ComponentType::GroundStation}, [&now_ns]() {
+                      return std::chrono::nanoseconds(now_ns.load());
+                  }};
+    ASSERT_EQ(mavsdk.add_any_connection("raw://"), ConnectionResult::Success);
+
+    constexpr int64_t offset_ns = 1'234'567'891;
+    SharedClockAutopilot autopilot{mavsdk, offset_ns};
+    ASSERT_TRUE(autopilot.heartbeat());
+    ASSERT_EQ(mavsdk.systems().size(), 1u);
+    const auto system = mavsdk.systems().front();
+    system->enable_timesync();
+
+    // Advance the shared clock by more than the timesync interval, then answer the request
+    // that comes for the new time before the clock moves on: zero round trip each time.
+    int answered = 0;
+    for (int step = 0; step < 50 && answered < 10; ++step) {
+        now_ns += 120'000'000;
+        ASSERT_TRUE(autopilot.heartbeat());
+        if (autopilot.answer_request_at(now_ns.load())) {
+            ++answered;
+            // Handled in order: once this HEARTBEAT is, the reply has been as well.
+            ASSERT_TRUE(autopilot.heartbeat());
+        }
+    }
+    ASSERT_EQ(answered, 10);
+
+    const auto status = system->timesync_status();
+    ASSERT_TRUE(status.valid);
+    EXPECT_EQ(status.exchanges, 10u);
+    EXPECT_EQ(status.drift_ppm, 0.0);
+    EXPECT_EQ(status.offset_ns, offset_ns);
+
+    // The conversions are in the instance's local time base, the shared clock.
+    const int64_t local_ns = now_ns.load();
+    EXPECT_EQ(system->local_to_autopilot_time_ns(local_ns), local_ns + offset_ns);
+    EXPECT_EQ(system->autopilot_to_local_time_ns(local_ns + offset_ns), local_ns);
 }

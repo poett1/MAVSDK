@@ -203,3 +203,51 @@ TEST(TimesyncEstimator, UnboundedDriftStaysAtZero)
     }
     EXPECT_NEAR(estimator.estimate().drift_ppm, 860.0, 20.0);
 }
+
+// Request and reply within one tick of a clock that both sides share, e.g. a simulation
+// clock: every exchange has zero round trip, so each pins the offset exactly, and only a
+// line with exactly zero drift passes through all of them.
+TEST(TimesyncEstimator, ExactFitWithZeroRoundTrip)
+{
+    TimesyncEstimator estimator;
+    const int64_t offset = -290 * s + 123;
+    for (int i = 0; i < 10; ++i) {
+        // Distinct, unevenly spaced local times.
+        const int64_t local = 100 * s + i * 100 * ms + i * i * 7 * ms;
+        estimator.add({local, local + offset, local});
+    }
+    const auto& est = estimator.estimate();
+    ASSERT_TRUE(est.valid);
+    EXPECT_EQ(est.exchanges, 10u);
+    EXPECT_EQ(est.drift_ppm, 0.0);
+    EXPECT_EQ(est.offset_ns, offset);
+    EXPECT_EQ(est.uncertainty_ns, 0);
+
+    // The conversions System::local_to_autopilot_time_ns() and autopilot_to_local_time_ns()
+    // use.
+    for (int64_t local : {int64_t{0}, 100 * s, 150 * s, 1000 * s}) {
+        EXPECT_EQ(TimesyncEstimator::to_remote(est, local), local + offset);
+        EXPECT_EQ(TimesyncEstimator::to_local(est, local + offset), local);
+    }
+}
+
+// Zero-round-trip exchanges that do not fit one line are still found inconsistent: after a
+// clock step only the exchanges of the new clock are kept.
+TEST(TimesyncEstimator, ZeroRoundTripClockStepDropsTheOldClock)
+{
+    TimesyncEstimator estimator;
+    const int64_t before = -290 * s;
+    const int64_t after = before + 20 * ms;
+    int64_t local = 100 * s;
+    for (int i = 0; i < 10; ++i, local += 100 * ms) {
+        estimator.add({local, local + before, local});
+    }
+    for (int i = 0; i < 5; ++i, local += 100 * ms) {
+        estimator.add({local, local + after, local});
+    }
+    const auto& est = estimator.estimate();
+    ASSERT_TRUE(est.valid);
+    EXPECT_EQ(est.exchanges, 5u);
+    EXPECT_EQ(est.drift_ppm, 0.0);
+    EXPECT_EQ(est.offset_ns, after);
+}

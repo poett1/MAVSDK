@@ -78,7 +78,17 @@ double TimesyncEstimator::best_drift(size_t first) const
             wd = width(d, first);
         }
     }
-    return (a + b) / 2.0;
+    const double found = (a + b) / 2.0;
+    // The search ends near the widest band, not on it. That only matters when the band has
+    // no width to spare: exchanges whose request and reply fall within one tick of a clock
+    // both sides share have zero round trip, and only the exact drift passes through all of
+    // them. For a shared clock that drift is zero, so try zero itself before calling the
+    // exchanges inconsistent. It is only taken if it fits, so this never accepts exchanges
+    // that no line fits.
+    if (width(found, first) < 0.0 && width(0.0, first) >= 0.0) {
+        return 0.0;
+    }
+    return found;
 }
 
 double TimesyncEstimator::feasible_drift_edge(double inside, double outside) const
