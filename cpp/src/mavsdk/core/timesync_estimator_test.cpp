@@ -221,7 +221,8 @@ TEST(TimesyncEstimator, ExactFitWithZeroRoundTrip)
     EXPECT_EQ(est.exchanges, 10u);
     EXPECT_EQ(est.drift_ppm, 0.0);
     EXPECT_EQ(est.offset_ns, offset);
-    EXPECT_EQ(est.uncertainty_ns, 0);
+    // Whole-nanosecond stamps only pin the offset to within their rounding.
+    EXPECT_LE(est.uncertainty_ns, 1);
 
     // The conversions System::local_to_autopilot_time_ns() and autopilot_to_local_time_ns()
     // use.
@@ -304,6 +305,53 @@ TEST(TimesyncEstimator, ZeroRoundTripClockStepDropsTheOldClock)
     EXPECT_EQ(est.exchanges, 5u);
     EXPECT_EQ(est.drift_ppm, 0.0);
     EXPECT_EQ(est.offset_ns, after);
+}
+
+// Three zero-round-trip exchanges a fraction of a second apart and one with a 2 ms round
+// trip 55 s later, all stamped in whole nanoseconds from a clock with a 0.4965 ns phase and
+// -405.2077... ppm of drift. The rounding of the first three leaves a small range of drifts,
+// which the 55 s extrapolation turns into hundreds of nanoseconds of offset: the reported
+// uncertainty has to cover that range rather than collapse onto the chosen drift.
+TEST(TimesyncEstimator, UncertaintyCoversTheRoundingOfZeroRoundTripStamps)
+{
+    const double phase_ns = 0.4965241954;
+    const double drift_ppm = -405.20775066688657;
+    const int64_t start = 100 * s;
+    const auto true_offset = [&](int64_t relative_ns) {
+        return phase_ns + static_cast<double>(relative_ns) * drift_ppm * 1e-6;
+    };
+
+    struct Bounds {
+        int64_t relative_send_ns;
+        int64_t lower_ns; // remote - local_recv
+        int64_t upper_ns; // remote - local_send
+    };
+    constexpr Bounds bounds[] = {
+        {0, 0, 0},
+        {101'552'039, -41'149, -41'149},
+        {207'074'010, -83'907, -83'907},
+        {55'207'074'010, -23'390'731, -21'390'731},
+    };
+
+    TimesyncEstimator estimator;
+    for (const auto& b : bounds) {
+        // The stamps are the true offsets rounded to whole nanoseconds.
+        ASSERT_LE(static_cast<double>(b.lower_ns), std::round(true_offset(b.relative_send_ns)));
+        ASSERT_GE(static_cast<double>(b.upper_ns), std::round(true_offset(b.relative_send_ns)));
+        const int64_t send = start + b.relative_send_ns;
+        const int64_t recv = send + (b.upper_ns - b.lower_ns);
+        estimator.add({send, send + b.upper_ns, recv});
+    }
+
+    const auto& est = estimator.estimate();
+    ASSERT_TRUE(est.valid);
+    EXPECT_EQ(est.exchanges, 4u);
+    EXPECT_EQ(est.local_ns, start + bounds[3].relative_send_ns);
+    const double truth = true_offset(bounds[3].relative_send_ns);
+    EXPECT_NEAR(truth, -22'370'334.0, 1.0);
+    EXPECT_LE(std::abs(static_cast<double>(est.offset_ns) - truth), est.uncertainty_ns)
+        << "offset " << est.offset_ns << ", uncertainty " << est.uncertainty_ns;
+    EXPECT_GT(est.uncertainty_ns, 0);
 }
 
 namespace {

@@ -61,16 +61,20 @@ public:
 
 private:
     // Feasible interval [lo, hi] of the offset at the newest exchange for a given drift,
-    // relative to _base_ns, using the exchanges from index first on.
+    // relative to _base_ns, using the exchanges from index first on. Each bound is widened
+    // by ROUNDING_NS for the rounding of the stamps.
     void interval(double drift_ppm, double& lo, double& hi, size_t first = 0) const;
     double width(double drift_ppm, size_t first = 0) const;
     double best_drift(size_t first = 0) const;
     // Drift of the line through the oldest and newest zero-round-trip exchanges from index
     // first on, if there are two.
     std::optional<double> exact_drift(size_t first) const;
-    // Whether a band of this width fits: every stamp is a whole number of nanoseconds, so
-    // exchanges on an exact line can each be off it by up to ROUNDING_NS.
-    static bool band_fits(double width) { return width >= -2.0 * ROUNDING_NS; }
+    // Whether a band of this width fits. The one test for both the fit and the search for
+    // the range of drifts that fit, so the uncertainty covers exactly the lines the fit
+    // accepts. interval() already allows for the rounding of the stamps.
+    static bool band_fits(double width) { return width >= 0.0; }
+    // Every stamp is a whole number of nanoseconds, so an offset bound, the difference of
+    // two stamps, can be off by up to this much.
     static constexpr double ROUNDING_NS = 1.0;
     // Drops the fewest oldest exchanges that make the rest fit a line again.
     void drop_inconsistent();

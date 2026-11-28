@@ -44,6 +44,11 @@ void TimesyncEstimator::interval(double drift_ppm, double& lo, double& hi, size_
         lo = std::max(lo, static_cast<double>(e.remote_ns - e.local_recv_ns - _base_ns) - drift);
         hi = std::min(hi, static_cast<double>(e.remote_ns - e.local_send_ns - _base_ns) - drift);
     }
+    // Every stamp is a whole number of nanoseconds, so each bound can be off by up to
+    // ROUNDING_NS. Widening both by that keeps every offset the rounded stamps allow,
+    // including that of a line the exchanges sit on exactly.
+    lo -= ROUNDING_NS;
+    hi += ROUNDING_NS;
 }
 
 double TimesyncEstimator::width(double drift_ppm, size_t first) const
@@ -80,9 +85,10 @@ double TimesyncEstimator::best_drift(size_t first) const
         }
     }
     const double found = (a + b) / 2.0;
-    // The search ends near the widest band, not on it. That only matters when the band has
-    // no width to spare and the search lands just outside it, so then also try the drifts
-    // where such a band can sit exactly and keep the widest:
+    // The search ends near the widest band, not on it. That matters when the band has
+    // little width to spare (only the rounding allowance) and the search lands just
+    // outside it, so also try the drifts where such a band can sit exactly and keep the
+    // widest:
     //
     // - Either end of the search range. The search never evaluates them, but the widest
     //   band can be at one, and when exactly one drift fits, that can be the end itself.
@@ -91,23 +97,21 @@ double TimesyncEstimator::best_drift(size_t first) const
     //   simulation) each pin the offset to a point, and only the exact drift passes through
     //   all of them.
     //
-    // The caller decides whether the band fits, within the nanosecond rounding of the
-    // stamps, so exchanges that no line fits stay rejected.
+    // The caller decides whether the band fits, so exchanges that no line fits stay
+    // rejected.
     double best = found;
     double best_width = width(found, first);
-    if (best_width < 0.0) {
-        const auto consider = [&](double drift_ppm) {
-            const double w = width(drift_ppm, first);
-            if (w > best_width) {
-                best = drift_ppm;
-                best_width = w;
-            }
-        };
-        consider(-MAX_DRIFT_PPM);
-        consider(MAX_DRIFT_PPM);
-        if (const auto exact_fit = exact_drift(first)) {
-            consider(*exact_fit);
+    const auto consider = [&](double drift_ppm) {
+        const double w = width(drift_ppm, first);
+        if (w > best_width) {
+            best = drift_ppm;
+            best_width = w;
         }
+    };
+    consider(-MAX_DRIFT_PPM);
+    consider(MAX_DRIFT_PPM);
+    if (const auto exact_fit = exact_drift(first)) {
+        consider(*exact_fit);
     }
     return best;
 }
@@ -140,13 +144,14 @@ std::optional<double> TimesyncEstimator::exact_drift(size_t first) const
 double TimesyncEstimator::feasible_drift_edge(double inside, double outside) const
 {
     // The width is concave, so between a feasible drift and the end of the search range
-    // it crosses zero at most once.
-    if (width(outside) >= 0.0) {
+    // it crosses the band_fits() threshold at most once. update() only passes an inside
+    // that band_fits() accepted, so the edge found here is one of the same fit.
+    if (band_fits(width(outside))) {
         return outside;
     }
     for (int i = 0; i < 60; ++i) {
         const double mid = (inside + outside) / 2.0;
-        if (width(mid) >= 0.0) {
+        if (band_fits(width(mid))) {
             inside = mid;
         } else {
             outside = mid;
@@ -209,19 +214,22 @@ void TimesyncEstimator::update()
         // Until the exchanges bound the drift (a few close together right after start),
         // the widest band sits at whichever end of the search range, -10000 ppm or so,
         // which then also extrapolates the offset badly. Take the fitting drift closest to
-        // zero instead; the uncertainty below covers all of them either way.
-        const double edge = MAX_DRIFT_PPM * 0.999;
-        if (drift_min <= -edge || drift_max >= edge) {
+        // zero instead; the uncertainty below covers all of them either way. Exchanges
+        // that pin the drift to a sliver at the very end of the range (only the rounding
+        // of the stamps leaves any room) do bound it, so they keep the widest band.
+        const double margin = MAX_DRIFT_PPM * 0.001;
+        const double edge = MAX_DRIFT_PPM - margin;
+        const bool reaches_end = drift_min <= -edge || drift_max >= edge;
+        if (reaches_end && drift_max - drift_min > margin) {
             drift_ppm = std::clamp(0.0, drift_min, drift_max);
             interval(drift_ppm, lo, hi);
         }
     }
 
-    // The estimate is the centre of the interval at the chosen drift.
+    // The estimate is the centre of the interval at the chosen drift. The band fits, so
+    // the interval is not empty.
     const double centre = (lo + hi) / 2.0;
-    // A band that closed within the rounding of the stamps has negative width; the
-    // exchanges are then that far off the centre.
-    double reach = std::abs(hi - lo) / 2.0;
+    double reach = (hi - lo) / 2.0;
     if (_exchanges.size() > 1) {
         double lo_min, hi_ignored, lo_ignored, hi_max;
         interval(drift_min, lo_min, hi_ignored);
