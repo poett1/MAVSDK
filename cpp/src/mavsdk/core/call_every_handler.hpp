@@ -79,7 +79,10 @@ private:
         SteadyTimePoint last_time{};
         double interval_s{0.0};
         Cookie cookie{};
+        bool immediate{false};
     };
+
+    void make_due_now(Entry& entry);
 
     // The entry's interval at the steady clock's precision.
     [[nodiscard]] static SteadyTimePoint::duration interval_duration(const Entry& entry);

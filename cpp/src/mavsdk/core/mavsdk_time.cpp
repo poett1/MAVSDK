@@ -51,14 +51,16 @@ std::chrono::nanoseconds Time::steady_time_resolution() const
     return std::chrono::nanoseconds(1);
 }
 
-std::optional<std::chrono::nanoseconds> Time::elapsed_since_installation() const
+std::optional<uint64_t> Time::elapsed_since_installation_ns() const
 {
     const auto source = installed_source();
     if (!source) {
         return std::nullopt;
     }
-    // A monotonic source never reads less than its first reading; clamp in case one does.
-    return std::max(source->read() - source->origin, std::chrono::nanoseconds(0));
+    const auto now = source->read().count();
+    const auto origin = source->origin.count();
+    // Clamp backwards readings before taking the difference in unsigned arithmetic.
+    return now < origin ? 0 : static_cast<uint64_t>(now) - static_cast<uint64_t>(origin);
 }
 
 SystemTimePoint Time::system_time()
@@ -68,8 +70,8 @@ SystemTimePoint Time::system_time()
 
 double Time::elapsed_s()
 {
-    if (const auto elapsed = elapsed_since_installation()) {
-        return std::chrono::duration<double>(*elapsed).count();
+    if (const auto elapsed = elapsed_since_installation_ns()) {
+        return static_cast<double>(*elapsed) / 1e9;
     }
 
     auto now = steady_time().time_since_epoch();
@@ -80,8 +82,8 @@ double Time::elapsed_s()
 
 uint64_t Time::elapsed_ms() const
 {
-    if (const auto elapsed = elapsed_since_installation()) {
-        return static_cast<uint64_t>(*elapsed / std::chrono::milliseconds(1));
+    if (const auto elapsed = elapsed_since_installation_ns()) {
+        return *elapsed / 1'000'000;
     }
     return static_cast<uint64_t>(
         steady_clock::now().time_since_epoch() / std::chrono::milliseconds(1));
@@ -89,8 +91,8 @@ uint64_t Time::elapsed_ms() const
 
 uint64_t Time::elapsed_us() const
 {
-    if (const auto elapsed = elapsed_since_installation()) {
-        return static_cast<uint64_t>(*elapsed / std::chrono::microseconds(1));
+    if (const auto elapsed = elapsed_since_installation_ns()) {
+        return *elapsed / 1'000;
     }
     return static_cast<uint64_t>(
         steady_clock::now().time_since_epoch() / std::chrono::microseconds(1));
@@ -98,10 +100,13 @@ uint64_t Time::elapsed_us() const
 
 double Time::elapsed_since_s(const SteadyTimePoint& since)
 {
-    auto now = steady_time();
-
-    return static_cast<double>(((now - since).count()) * steady_clock::period::num) /
-           static_cast<double>(steady_clock::period::den);
+    const auto now = steady_time();
+    const auto earlier = std::min(now, since).time_since_epoch().count();
+    const auto later = std::max(now, since).time_since_epoch().count();
+    using UnsignedDuration = std::chrono::duration<uint64_t, steady_clock::period>;
+    const UnsignedDuration elapsed(static_cast<uint64_t>(later) - static_cast<uint64_t>(earlier));
+    const double seconds = std::chrono::duration<double>(elapsed).count();
+    return now < since ? -seconds : seconds;
 }
 
 SteadyTimePoint Time::steady_time_in_future(double duration_s)

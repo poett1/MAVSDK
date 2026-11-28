@@ -77,8 +77,9 @@ private:
     };
 
     std::shared_ptr<const InstalledSource> installed_source() const;
-    // Time since the source was installed, or nothing without a source.
-    std::optional<std::chrono::nanoseconds> elapsed_since_installation() const;
+    // Nonnegative span in nanoseconds, or nothing without a source. The difference
+    // between two signed nanosecond readings can require the full unsigned range.
+    std::optional<uint64_t> elapsed_since_installation_ns() const;
 
     // Read on every steady_time() call from several threads. The pointer is copied under
     // the mutex and the function is called outside it.

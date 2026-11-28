@@ -313,6 +313,64 @@ TEST(TimeSource, CallEveryKeepsThePhaseOfAFractionalInterval)
     EXPECT_EQ(deadline_ns(), t0 + 13 * interval_ns);
 }
 
+TEST(TimeSource, ElapsedCountsAcrossTheWholeRange)
+{
+    auto now = std::chrono::nanoseconds::min();
+    Time time;
+    time.set_steady_time_source([&now]() { return now; });
+    const auto start = time.steady_time();
+
+    now = std::chrono::nanoseconds::max();
+    constexpr auto elapsed_ns = std::numeric_limits<uint64_t>::max();
+    EXPECT_EQ(time.elapsed_ms(), elapsed_ns / 1'000'000);
+    EXPECT_EQ(time.elapsed_us(), elapsed_ns / 1'000);
+    EXPECT_DOUBLE_EQ(time.elapsed_s(), static_cast<double>(elapsed_ns) / 1e9);
+    EXPECT_DOUBLE_EQ(time.elapsed_since_s(start), time.elapsed_s());
+}
+
+TEST(TimeSource, CallEveryCoalescesAJumpAcrossTheSignedRange)
+{
+    auto now = -5'000'000'000'000'000'000ns;
+    Time time;
+    time.set_steady_time_source([&now]() { return now; });
+    CallEveryHandler handler(time);
+    int calls = 0;
+    handler.add([&calls]() { ++calls; }, 1.0);
+    handler.run_once();
+    ASSERT_EQ(calls, 1);
+
+    now = 5'000'000'000'000'000'000ns;
+    handler.run_once();
+    EXPECT_EQ(calls, 2);
+    EXPECT_EQ(handler.next_deadline(), time.steady_time() + 1s);
+    handler.run_once();
+    EXPECT_EQ(calls, 2);
+}
+
+TEST(TimeSource, CallEveryRunsImmediateCallsAtTheBottomOfTheRange)
+{
+    for (const auto origin :
+         {std::chrono::nanoseconds::min(), std::chrono::nanoseconds::min() + 500ms}) {
+        Time time;
+        time.set_steady_time_source([origin]() { return origin; });
+        CallEveryHandler handler(time);
+        int calls = 0;
+        const auto cookie = handler.add([&calls]() { ++calls; }, 1.0);
+        handler.run_once();
+        EXPECT_EQ(calls, 1);
+        handler.run_once();
+        EXPECT_EQ(calls, 1);
+
+        handler.call_soon(cookie);
+        handler.run_once();
+        EXPECT_EQ(calls, 2);
+        handler.call_soon(cookie);
+        handler.reset(cookie);
+        handler.run_once();
+        EXPECT_EQ(calls, 2);
+    }
+}
+
 TEST(TimeSource, ElapsedCountsFromInstallation)
 {
     for (const int64_t start_ns : {int64_t{-1'000'000'000}, int64_t{1'700'000'000'000'000'000}}) {

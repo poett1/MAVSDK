@@ -13,12 +13,8 @@ CallEveryHandler::Cookie CallEveryHandler::add(std::function<void()> callback, d
 {
     auto new_entry = Entry{};
     new_entry.callback = std::move(callback);
-    auto before = _time.steady_time();
-    // Make sure it gets run straightaway. The epsilon seemed not enough, so
-    // we use the arbitrary value of 1 ms.
-    _time.shift_steady_time_by(before, -interval_s - 0.001);
-    new_entry.last_time = before;
     new_entry.interval_s = interval_s;
+    make_due_now(new_entry);
 
     Cookie cookie;
     {
@@ -28,8 +24,7 @@ CallEveryHandler::Cookie CallEveryHandler::add(std::function<void()> callback, d
         cookie = new_entry.cookie;
     }
 
-    // last_time was deliberately shifted into the past above, so this entry is due right
-    // away and the owner's timer needs to fire now rather than at its current deadline.
+    // The owner's timer needs to wake for the new entry's immediate call.
     if (_wakeup_callback) {
         _wakeup_callback();
     }
@@ -72,6 +67,7 @@ void CallEveryHandler::reset(Cookie cookie)
     });
     if (it != _entries.end()) {
         it->last_time = _time.steady_time();
+        it->immediate = false;
     }
 }
 
@@ -85,14 +81,22 @@ void CallEveryHandler::call_soon(Cookie cookie)
         if (it == _entries.end()) {
             return;
         }
-        // Same shift as add() uses to make a new entry run straightaway.
-        it->last_time = _time.steady_time();
-        _time.shift_steady_time_by(it->last_time, -it->interval_s - 0.001);
+        make_due_now(*it);
     }
 
     if (_wakeup_callback) {
         _wakeup_callback();
     }
+}
+
+void CallEveryHandler::make_due_now(Entry& entry)
+{
+    const auto now = _time.steady_time();
+    entry.last_time = now;
+    // Preserve the phase established by the usual immediate call. At the bottom of an
+    // injected clock's range, backdating can saturate before it makes the entry due.
+    _time.shift_steady_time_by(entry.last_time, -entry.interval_s - 0.001);
+    entry.immediate = _time.has_steady_time_source() && due_time(entry) >= now;
 }
 
 std::optional<SteadyTimePoint> CallEveryHandler::next_deadline()
@@ -105,7 +109,7 @@ std::optional<SteadyTimePoint> CallEveryHandler::earliest_with_lock() const
 {
     std::optional<SteadyTimePoint> earliest;
     for (const auto& entry : _entries) {
-        const auto due = due_time(entry);
+        const auto due = entry.immediate ? SteadyTimePoint::min() : due_time(entry);
         if (!earliest || due < *earliest) {
             earliest = due;
         }
@@ -199,11 +203,12 @@ void CallEveryHandler::run_once()
         const auto now = _time.steady_time();
         bool due = false;
         if (time_source) {
-            const auto interval = interval_duration(entry);
-            if (now - entry.last_time > interval) {
+            const auto deadline = due_time(entry);
+            if (entry.immediate || now > deadline) {
                 due = true;
-                entry.last_time += interval;
-                if (now - entry.last_time > interval) {
+                entry.last_time = entry.immediate ? now : deadline;
+                entry.immediate = false;
+                if (now > due_time(entry)) {
                     entry.last_time = now;
                 }
             }
