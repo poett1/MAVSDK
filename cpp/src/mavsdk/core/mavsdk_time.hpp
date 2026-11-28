@@ -1,6 +1,8 @@
 #pragma once
 
 #include <chrono>
+#include <functional>
+#include <memory>
 #include <mutex>
 #include "mavsdk_export.h"
 
@@ -10,6 +12,9 @@ using SteadyTimePoint = std::chrono::time_point<std::chrono::steady_clock>;
 using SystemTimePoint = std::chrono::time_point<std::chrono::system_clock>;
 using AutopilotTimePoint = std::chrono::time_point<std::chrono::system_clock>;
 
+// A monotonic clock reading, e.g. of a simulation. Must be thread-safe.
+using SteadyTimeSource = std::function<std::chrono::nanoseconds()>;
+
 class MAVSDK_TEST_EXPORT Time {
 public:
     Time() = default;
@@ -17,6 +22,10 @@ public:
 
     virtual SteadyTimePoint steady_time();
     virtual SystemTimePoint system_time();
+    // Replaces std::chrono::steady_clock as the source of steady_time(), and so of
+    // everything built on it. An empty function restores steady_clock.
+    void set_steady_time_source(SteadyTimeSource source);
+    bool has_steady_time_source() const;
     double elapsed_s();
     double elapsed_since_s(const SteadyTimePoint& since);
     uint64_t elapsed_ms() const;
@@ -30,6 +39,12 @@ public:
     virtual void sleep_for(std::chrono::milliseconds ms);
     virtual void sleep_for(std::chrono::microseconds us);
     virtual void sleep_for(std::chrono::nanoseconds ns);
+
+private:
+    // Read on every steady_time() call from several threads. The pointer is copied under
+    // the mutex and the function is called outside it.
+    mutable std::mutex _steady_time_source_mutex{};
+    std::shared_ptr<const SteadyTimeSource> _steady_time_source{};
 };
 
 class MAVSDK_TEST_EXPORT FakeTime : public Time {

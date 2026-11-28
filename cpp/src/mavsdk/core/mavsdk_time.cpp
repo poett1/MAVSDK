@@ -3,6 +3,7 @@
 #include <limits>
 #include <cmath>
 #include <chrono>
+#include <memory>
 #include <thread>
 
 namespace mavsdk {
@@ -12,7 +13,31 @@ using std::chrono::system_clock;
 
 SteadyTimePoint Time::steady_time()
 {
+    std::shared_ptr<const SteadyTimeSource> source;
+    {
+        std::lock_guard<std::mutex> lock(_steady_time_source_mutex);
+        source = _steady_time_source;
+    }
+    if (source) {
+        return SteadyTimePoint(std::chrono::duration_cast<steady_clock::duration>((*source)()));
+    }
     return steady_clock::now();
+}
+
+void Time::set_steady_time_source(SteadyTimeSource source)
+{
+    std::shared_ptr<const SteadyTimeSource> next;
+    if (source) {
+        next = std::make_shared<const SteadyTimeSource>(std::move(source));
+    }
+    std::lock_guard<std::mutex> lock(_steady_time_source_mutex);
+    _steady_time_source = std::move(next);
+}
+
+bool Time::has_steady_time_source() const
+{
+    std::lock_guard<std::mutex> lock(_steady_time_source_mutex);
+    return static_cast<bool>(_steady_time_source);
 }
 
 SystemTimePoint Time::system_time()
