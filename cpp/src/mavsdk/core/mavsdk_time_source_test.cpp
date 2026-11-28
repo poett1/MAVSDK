@@ -214,6 +214,57 @@ TEST(TimeSource, CallEveryCoalescesMissedIntervals)
     EXPECT_EQ(calls, 4);
 }
 
+// With a time source, each run moves an entry on by exactly the interval that its deadline
+// is computed from, at the steady clock's precision. A 100.4 ms interval reset at t0 is due
+// at t0 + 100.4, 200.8, 301.2 ms and so on, rather than losing 0.4 ms to rounding on every
+// run, and a run that is less than one interval late keeps that phase.
+TEST(TimeSource, CallEveryKeepsThePhaseOfAFractionalInterval)
+{
+    const int64_t t0 = 10'000'000'000;
+    std::atomic<int64_t> now_ns{t0};
+    Time time;
+    time.set_steady_time_source([&now_ns]() { return std::chrono::nanoseconds(now_ns.load()); });
+    CallEveryHandler handler(time);
+
+    int calls = 0;
+    const auto cookie = handler.add([&calls]() { ++calls; }, 0.1004);
+    handler.run_once();
+    EXPECT_EQ(calls, 1);
+    handler.reset(cookie);
+
+    const auto deadline_ns = [&handler]() -> int64_t {
+        const auto deadline = handler.next_deadline();
+        EXPECT_TRUE(deadline);
+        return deadline ? std::chrono::duration_cast<std::chrono::nanoseconds>(
+                              deadline->time_since_epoch())
+                              .count() :
+                          0;
+    };
+
+    constexpr int64_t interval_ns = 100'400'000;
+    // Each run just past its exact deadline.
+    for (int k = 1; k <= 10; ++k) {
+        EXPECT_EQ(deadline_ns(), t0 + k * interval_ns) << "before run " << k;
+        now_ns = t0 + k * interval_ns + 1;
+        handler.run_once();
+        EXPECT_EQ(calls, 1 + k) << "run " << k;
+    }
+
+    // 100.2 ms late, less than one interval: runs once, and the next deadline is still on
+    // the phase set by the reset, not one interval after now.
+    now_ns = t0 + 11 * interval_ns + 100'200'000;
+    handler.run_once();
+    EXPECT_EQ(calls, 12);
+    EXPECT_EQ(deadline_ns(), t0 + 12 * interval_ns);
+    now_ns = t0 + 12 * interval_ns;
+    handler.run_once();
+    EXPECT_EQ(calls, 12);
+    now_ns = t0 + 12 * interval_ns + 1;
+    handler.run_once();
+    EXPECT_EQ(calls, 13);
+    EXPECT_EQ(deadline_ns(), t0 + 13 * interval_ns);
+}
+
 TEST(TimeSource, ElapsedCountsFromInstallation)
 {
     for (const int64_t start_ns : {int64_t{-1'000'000'000}, int64_t{1'700'000'000'000'000'000}}) {

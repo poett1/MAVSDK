@@ -113,13 +113,18 @@ std::optional<SteadyTimePoint> CallEveryHandler::earliest_with_lock() const
     return earliest;
 }
 
+SteadyTimePoint::duration CallEveryHandler::interval_duration(const Entry& entry)
+{
+    return std::chrono::duration_cast<SteadyTimePoint::duration>(
+        std::chrono::nanoseconds(std::llround(entry.interval_s * 1e9)));
+}
+
 SteadyTimePoint CallEveryHandler::due_time(const Entry& entry) const
 {
     // At the steady clock's precision, like the elapsed time run_once() compares with the
     // interval: rounding to whole milliseconds would report a 100.4 ms interval due after
     // 100 ms, and a timer armed for that would wake up to nothing.
-    return entry.last_time + std::chrono::duration_cast<SteadyTimePoint::duration>(
-                                 std::chrono::nanoseconds(std::llround(entry.interval_s * 1e9)));
+    return entry.last_time + interval_duration(entry);
 }
 
 void CallEveryHandler::set_wakeup_callback(std::function<void()> callback)
@@ -170,29 +175,46 @@ void CallEveryHandler::run_once()
 {
     std::unique_lock<std::mutex> lock(_mutex);
 
-    // A time source may step forward by many intervals at once (e.g. a simulation that
-    // was paused in the debugger or skips ahead). Replaying every missed interval would
-    // only send a burst of messages stamped with the current time, so with a source an
-    // entry runs once and is next due one interval later. Without a source a late poll
-    // catches up one interval per run, as it always has.
-    const bool coalesce_missed = _time.has_steady_time_source();
+    // With a time source, an entry is due once the deadline that next_deadline() reports is
+    // strictly past, and running it moves it on by exactly the interval that deadline is
+    // computed from, so it keeps its phase however the interval falls between whole
+    // milliseconds.
+    //
+    // A source may also step forward by many intervals at once (e.g. a simulation that was
+    // paused in the debugger or skips ahead). Replaying every missed interval would only
+    // send a burst of messages stamped with the current time, so an entry that is still
+    // more than one interval behind after that runs once and is next due one interval
+    // after now.
+    //
+    // Without a source the entry is due once more than the interval has passed (so at the
+    // latest once the reported deadline is strictly past), running it moves it on by the
+    // interval rounded to whole milliseconds, and a late poll catches up one interval per
+    // run, all as they always have.
+    const bool time_source = _time.has_steady_time_source();
 
-    // Due once more than the exact interval has passed. That is the case at the latest
-    // once the deadline that next_deadline() reports is strictly past.
     for (auto& entry : _entries) {
         const auto now = _time.steady_time();
-        const double elapsed_s = std::chrono::duration<double>(now - entry.last_time).count();
-        if (elapsed_s > double(entry.interval_s)) {
-            // Update the timestamp before potentially executing
-            _time.shift_steady_time_by(entry.last_time, double(entry.interval_s));
-            if (coalesce_missed && std::chrono::duration<double>(now - entry.last_time).count() >
-                                       double(entry.interval_s)) {
-                entry.last_time = now;
+        bool due = false;
+        if (time_source) {
+            const auto interval = interval_duration(entry);
+            if (now - entry.last_time > interval) {
+                due = true;
+                entry.last_time += interval;
+                if (now - entry.last_time > interval) {
+                    entry.last_time = now;
+                }
             }
+        } else {
+            const double elapsed_s = std::chrono::duration<double>(now - entry.last_time).count();
+            if (elapsed_s > double(entry.interval_s)) {
+                due = true;
+                // Update the timestamp before potentially executing
+                _time.shift_steady_time_by(entry.last_time, double(entry.interval_s));
+            }
+        }
 
-            if (entry.callback) {
-                _due.push_back(entry.cookie);
-            }
+        if (due && entry.callback) {
+            _due.push_back(entry.cookie);
         }
     }
 
