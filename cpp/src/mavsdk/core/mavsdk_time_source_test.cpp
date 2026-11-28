@@ -347,20 +347,25 @@ TEST(TimeSource, ElapsedWithoutASourceIsSinceTheSteadyClockEpoch)
     EXPECT_LE(elapsed_us, static_cast<uint64_t>(after / 1us));
 }
 
-TEST(TimeSource, TimeBootMsIsDefinedForAnyElapsedTime)
+// time_boot_ms fields (e.g. the camera server's) are filled with
+// static_cast<uint32_t>(elapsed_ms()): exact on whole-millisecond steps of the source, and
+// the unsigned narrowing wraps around after 2^32 ms like a uint32_t millisecond counter.
+TEST(TimeSource, TimeBootMsFollowsTheSourceExactly)
 {
-    EXPECT_EQ(Time::to_time_boot_ms(0.0), 0u);
-    EXPECT_EQ(Time::to_time_boot_ms(1.5), 1500u);
-    EXPECT_EQ(Time::to_time_boot_ms(0.0015), 1u);
-    EXPECT_EQ(Time::to_time_boot_ms(-1.0), 0u);
-    EXPECT_EQ(Time::to_time_boot_ms(std::numeric_limits<double>::quiet_NaN()), 0u);
-    EXPECT_EQ(Time::to_time_boot_ms(-std::numeric_limits<double>::infinity()), 0u);
-    EXPECT_EQ(Time::to_time_boot_ms(std::numeric_limits<double>::infinity()), 0u);
-    // Wraps around after 2^32 ms, about 49.7 days, as a uint32_t millisecond counter does.
-    EXPECT_EQ(Time::to_time_boot_ms(4'294'968.0), 704u);
-    // A steady clock reading around 1.7e9 s, which overflows a direct cast.
-    EXPECT_EQ(
-        Time::to_time_boot_ms(1.7e9), static_cast<uint32_t>(1'700'000'000'000ULL % (1ULL << 32)));
+    std::atomic<int64_t> now_ns{1'700'000'000'000'000'000};
+    Time time;
+    time.set_steady_time_source([&now_ns]() { return std::chrono::nanoseconds(now_ns.load()); });
+    const int64_t start_ns = now_ns.load();
+
+    now_ns = start_ns + 1'001'000'000;
+    EXPECT_EQ(static_cast<uint32_t>(time.elapsed_ms()), 1001u);
+
+    now_ns = start_ns + 1'001'999'999;
+    EXPECT_EQ(static_cast<uint32_t>(time.elapsed_ms()), 1001u);
+
+    // 2^32 ms + 704 ms, about 49.7 days in.
+    now_ns = start_ns + (int64_t{1} << 32) * 1'000'000 + 704'000'000;
+    EXPECT_EQ(static_cast<uint32_t>(time.elapsed_ms()), 704u);
 }
 
 namespace {

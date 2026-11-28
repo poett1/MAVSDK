@@ -54,9 +54,6 @@ public:
     // SteadyTimePoint::duration. NaN gives zero.
     static SteadyTimePoint::duration
     rounded_duration(double seconds, SteadyTimePoint::duration resolution);
-    // elapsed_s() as a uint32_t millisecond count such as MAVLink's time_boot_ms: wraps
-    // around after 2^32 ms (about 49.7 days) and is 0 for negative or non-finite input.
-    static uint32_t to_time_boot_ms(double elapsed_s);
 
     virtual void sleep_for(std::chrono::hours h);
     virtual void sleep_for(std::chrono::minutes m);

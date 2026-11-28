@@ -143,16 +143,6 @@ Time::rounded_duration(double seconds, SteadyTimePoint::duration resolution)
     return resolution * static_cast<Duration::rep>(units);
 }
 
-uint32_t Time::to_time_boot_ms(double elapsed_s)
-{
-    const double ms = elapsed_s * 1e3;
-    if (!std::isfinite(ms) || ms <= 0.0) {
-        return 0;
-    }
-    // In [0, 2^32), so the conversion is defined.
-    return static_cast<uint32_t>(std::fmod(ms, 4294967296.0));
-}
-
 void Time::sleep_for(std::chrono::hours h)
 {
     std::this_thread::sleep_for(h);
