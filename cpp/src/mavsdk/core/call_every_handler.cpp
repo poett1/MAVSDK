@@ -171,12 +171,26 @@ void CallEveryHandler::run_once()
 {
     std::unique_lock<std::mutex> lock(_mutex);
 
+    // A time source may step forward by many intervals at once (e.g. a simulation that
+    // was paused in the debugger or skips ahead). Replaying every missed interval would
+    // only send a burst of messages stamped with the current time, so with a source an
+    // entry runs once and is next due one interval later. Without a source a late poll
+    // catches up one interval per run, as it always has.
+    const bool coalesce_missed = _time.has_steady_time_source();
+
     // Due once more than the exact interval has passed. That is the case at the latest
     // once the deadline that next_deadline() reports is strictly past.
     for (auto& entry : _entries) {
-        if (_time.elapsed_since_s(entry.last_time) > double(entry.interval_s)) {
+        const auto now = _time.steady_time();
+        const double elapsed_s = std::chrono::duration<double>(now - entry.last_time).count();
+        if (elapsed_s > double(entry.interval_s)) {
             // Update the timestamp before potentially executing
             _time.shift_steady_time_by(entry.last_time, double(entry.interval_s));
+            if (coalesce_missed &&
+                std::chrono::duration<double>(now - entry.last_time).count() >
+                    double(entry.interval_s)) {
+                entry.last_time = now;
+            }
 
             if (entry.callback) {
                 _due.push_back(entry.cookie);

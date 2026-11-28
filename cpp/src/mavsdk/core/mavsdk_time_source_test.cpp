@@ -179,6 +179,40 @@ TEST(CallEveryHandler, MissedIntervalsAreReplayedWithoutASource)
     EXPECT_EQ(calls, 11);
 }
 
+TEST(TimeSource, CallEveryCoalescesMissedIntervals)
+{
+    std::atomic<int64_t> now_ns{10'000'000'000};
+    Time time;
+    time.set_steady_time_source([&now_ns]() { return std::chrono::nanoseconds(now_ns.load()); });
+    CallEveryHandler handler(time);
+
+    int calls = 0;
+    // The cookie is not needed here.
+    [[maybe_unused]] const auto cookie = handler.add([&calls]() { ++calls; }, 0.1);
+    handler.run_once();
+    EXPECT_EQ(calls, 1);
+
+    // One interval late: runs once and keeps its phase.
+    now_ns += 150'000'000;
+    handler.run_once();
+    handler.run_once();
+    EXPECT_EQ(calls, 2);
+
+    // A forward step over many intervals runs it once, not once per missed interval, and
+    // the next run is one interval after the step.
+    now_ns += 300'000'000'000;
+    for (int i = 0; i < 20; ++i) {
+        handler.run_once();
+    }
+    EXPECT_EQ(calls, 3);
+    now_ns += 99'000'000;
+    handler.run_once();
+    EXPECT_EQ(calls, 3);
+    now_ns += 2'000'000;
+    handler.run_once();
+    EXPECT_EQ(calls, 4);
+}
+
 namespace {
 
 // Counts the HEARTBEATs a Mavsdk instance sends, without needing a connection.
@@ -285,6 +319,24 @@ TEST(TimeSource, TimerPollWaitsWhileTheSourceStandsAtADeadline)
     // Once the source passes the deadline, the tick runs.
     now_ns += 1;
     EXPECT_TRUE(heartbeats.wait_for_more_than(before, 50ms));
+}
+
+TEST(TimeSource, ForwardStepDoesNotReplayMissedHeartbeats)
+{
+    std::atomic<int64_t> now_ns{1'000'000'000};
+    Mavsdk mavsdk{
+        heartbeat_configuration(), [&now_ns]() { return std::chrono::nanoseconds(now_ns.load()); }};
+    HeartbeatCounter heartbeats{mavsdk};
+
+    std::this_thread::sleep_for(50ms);
+    const int before = heartbeats.count();
+
+    // One step of 300 heartbeat intervals, then the source stands still: the stale ticks
+    // are not sent back to back.
+    now_ns += 300'000'000'000;
+    std::this_thread::sleep_for(100ms);
+    EXPECT_LE(heartbeats.count() - before, 2);
+    EXPECT_GE(heartbeats.count() - before, 1);
 }
 
 namespace {
