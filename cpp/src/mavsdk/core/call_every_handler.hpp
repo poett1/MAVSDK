@@ -81,7 +81,8 @@ private:
         Cookie cookie{};
     };
 
-    // When the entry is next due: run_once() runs it once this is strictly past.
+    // When the entry is next due, at the steady clock's precision: run_once() runs it once
+    // this is strictly past.
     [[nodiscard]] SteadyTimePoint due_time(const Entry& entry) const;
 
     std::mutex _mutex{};

@@ -111,6 +111,76 @@ TEST(TimeSource, CallEveryRunsOnceTheSourcePassesItsNextDeadline)
 
 namespace {
 
+// A clock the test sets by hand, without a time source: the Time that CallEveryHandler
+// and TimeoutHandler normally get, with std::chrono::steady_clock replaced for the test.
+class ManualSteadyClock : public Time {
+public:
+    SteadyTimePoint steady_time() override { return now; }
+    SteadyTimePoint now{std::chrono::seconds(1000)};
+};
+
+} // namespace
+
+TEST(CallEveryHandler, FractionalIntervalIsNotDueBeforeItsExactDeadline)
+{
+    ManualSteadyClock time;
+    ASSERT_FALSE(time.has_steady_time_source());
+    CallEveryHandler handler(time);
+
+    int calls = 0;
+    // The cookie is not needed here.
+    [[maybe_unused]] const auto cookie = handler.add([&calls]() { ++calls; }, 0.1004);
+    handler.run_once();
+    EXPECT_EQ(calls, 1);
+
+    // add() makes the entry due straight away by dating it 101 ms back (the interval plus
+    // 1 ms, in whole milliseconds), and running it moves it on by the interval rounded to
+    // whole milliseconds, 100 ms. So it last ran 1 ms ago and is next due 100.4 ms after
+    // that, 99.4 ms from now.
+    const auto start = time.now;
+    const auto exact_deadline = start - 1ms + 100'400us;
+    const auto deadline = handler.next_deadline();
+    ASSERT_TRUE(deadline);
+    EXPECT_EQ(*deadline, exact_deadline);
+
+    // Not due after 100 ms, nor at exactly 100.4 ms.
+    time.now = start + 99ms;
+    handler.run_once();
+    EXPECT_EQ(calls, 1);
+    time.now = start + 99'200us;
+    handler.run_once();
+    EXPECT_EQ(calls, 1);
+    time.now = exact_deadline;
+    handler.run_once();
+    EXPECT_EQ(calls, 1);
+
+    // Due once that is strictly past.
+    time.now = exact_deadline + 1ns;
+    handler.run_once();
+    EXPECT_EQ(calls, 2);
+}
+
+TEST(CallEveryHandler, MissedIntervalsAreReplayedWithoutASource)
+{
+    ManualSteadyClock time;
+    CallEveryHandler handler(time);
+
+    int calls = 0;
+    // The cookie is not needed here.
+    [[maybe_unused]] const auto cookie = handler.add([&calls]() { ++calls; }, 0.1);
+    handler.run_once();
+    EXPECT_EQ(calls, 1);
+
+    // Without a time source a late poll catches up one interval per run, as it always has.
+    time.now += 1s;
+    for (int i = 0; i < 20; ++i) {
+        handler.run_once();
+    }
+    EXPECT_EQ(calls, 11);
+}
+
+namespace {
+
 // Counts the HEARTBEATs a Mavsdk instance sends, without needing a connection.
 class HeartbeatCounter {
 public:

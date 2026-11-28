@@ -1688,10 +1688,11 @@ void MavsdkImpl::schedule_timers_poll()
         if (*next < now) {
             wait = std::chrono::milliseconds(0);
         } else {
-            // Round up by a millisecond: the handlers only run an entry once its deadline
-            // is strictly in the past, so waking exactly on it would just re-arm at zero.
-            // This includes a deadline equal to now, which a paused time source can hold
-            // for as long as it likes: wait a millisecond (of wall time) and look again.
+            // Round up to the next whole millisecond after the deadline: the handlers only
+            // run an entry once its deadline is strictly in the past, so waking exactly on
+            // it would just re-arm at zero. A deadline that is reached but not past, which
+            // a paused time source can hold for as long as it likes, so waits at least a
+            // millisecond (of wall time) before looking again.
             const auto until = std::chrono::duration_cast<std::chrono::milliseconds>(*next - now) +
                                std::chrono::milliseconds(1);
             wait = std::min(until, max_wait);

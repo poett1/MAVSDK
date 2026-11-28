@@ -2,6 +2,8 @@
 
 #include <utility>
 #include <algorithm>
+#include <chrono>
+#include <cmath>
 
 namespace mavsdk {
 
@@ -113,9 +115,12 @@ std::optional<SteadyTimePoint> CallEveryHandler::earliest_with_lock() const
 
 SteadyTimePoint CallEveryHandler::due_time(const Entry& entry) const
 {
-    auto due = entry.last_time;
-    _time.shift_steady_time_by(due, entry.interval_s);
-    return due;
+    // At the steady clock's precision, like the elapsed time run_once() compares with the
+    // interval: rounding to whole milliseconds would report a 100.4 ms interval due after
+    // 100 ms, and a timer armed for that would wake up to nothing.
+    return entry.last_time +
+           std::chrono::duration_cast<SteadyTimePoint::duration>(
+               std::chrono::nanoseconds(std::llround(entry.interval_s * 1e9)));
 }
 
 void CallEveryHandler::set_wakeup_callback(std::function<void()> callback)
@@ -166,13 +171,10 @@ void CallEveryHandler::run_once()
 {
     std::unique_lock<std::mutex> lock(_mutex);
 
-    // Due once the deadline that next_deadline() reports is strictly past. Comparing the
-    // elapsed time with the exact interval instead would leave an entry whose interval is
-    // not a whole number of milliseconds undue for a moment after that deadline, and the
-    // owner's timer, armed for the deadline, would re-arm at zero until it is.
-    const auto now = _time.steady_time();
+    // Due once more than the exact interval has passed. That is the case at the latest
+    // once the deadline that next_deadline() reports is strictly past.
     for (auto& entry : _entries) {
-        if (due_time(entry) < now) {
+        if (_time.elapsed_since_s(entry.last_time) > double(entry.interval_s)) {
             // Update the timestamp before potentially executing
             _time.shift_steady_time_by(entry.last_time, double(entry.interval_s));
 
