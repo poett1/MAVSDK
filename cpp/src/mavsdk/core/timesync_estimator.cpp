@@ -109,8 +109,8 @@ std::optional<double> TimesyncEstimator::exact_drift(size_t first) const
     // Both differences are whole nanoseconds and the window is minutes long, so they and
     // their ratio are exact or correctly rounded in double.
     const int64_t dt = newest->local_send_ns - oldest->local_send_ns;
-    const int64_t d_offset = (newest->remote_ns - newest->local_send_ns) -
-                             (oldest->remote_ns - oldest->local_send_ns);
+    const int64_t d_offset =
+        (newest->remote_ns - newest->local_send_ns) - (oldest->remote_ns - oldest->local_send_ns);
     if (dt <= 0) {
         return std::nullopt;
     }

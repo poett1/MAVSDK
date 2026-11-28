@@ -118,9 +118,8 @@ SteadyTimePoint CallEveryHandler::due_time(const Entry& entry) const
     // At the steady clock's precision, like the elapsed time run_once() compares with the
     // interval: rounding to whole milliseconds would report a 100.4 ms interval due after
     // 100 ms, and a timer armed for that would wake up to nothing.
-    return entry.last_time +
-           std::chrono::duration_cast<SteadyTimePoint::duration>(
-               std::chrono::nanoseconds(std::llround(entry.interval_s * 1e9)));
+    return entry.last_time + std::chrono::duration_cast<SteadyTimePoint::duration>(
+                                 std::chrono::nanoseconds(std::llround(entry.interval_s * 1e9)));
 }
 
 void CallEveryHandler::set_wakeup_callback(std::function<void()> callback)
@@ -186,9 +185,8 @@ void CallEveryHandler::run_once()
         if (elapsed_s > double(entry.interval_s)) {
             // Update the timestamp before potentially executing
             _time.shift_steady_time_by(entry.last_time, double(entry.interval_s));
-            if (coalesce_missed &&
-                std::chrono::duration<double>(now - entry.last_time).count() >
-                    double(entry.interval_s)) {
+            if (coalesce_missed && std::chrono::duration<double>(now - entry.last_time).count() >
+                                       double(entry.interval_s)) {
                 entry.last_time = now;
             }
 
