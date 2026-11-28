@@ -103,13 +103,19 @@ std::optional<SteadyTimePoint> CallEveryHandler::earliest_with_lock() const
 {
     std::optional<SteadyTimePoint> earliest;
     for (const auto& entry : _entries) {
-        auto due = entry.last_time;
-        _time.shift_steady_time_by(due, entry.interval_s);
+        const auto due = due_time(entry);
         if (!earliest || due < *earliest) {
             earliest = due;
         }
     }
     return earliest;
+}
+
+SteadyTimePoint CallEveryHandler::due_time(const Entry& entry) const
+{
+    auto due = entry.last_time;
+    _time.shift_steady_time_by(due, entry.interval_s);
+    return due;
 }
 
 void CallEveryHandler::set_wakeup_callback(std::function<void()> callback)
@@ -160,8 +166,13 @@ void CallEveryHandler::run_once()
 {
     std::unique_lock<std::mutex> lock(_mutex);
 
+    // Due once the deadline that next_deadline() reports is strictly past. Comparing the
+    // elapsed time with the exact interval instead would leave an entry whose interval is
+    // not a whole number of milliseconds undue for a moment after that deadline, and the
+    // owner's timer, armed for the deadline, would re-arm at zero until it is.
+    const auto now = _time.steady_time();
     for (auto& entry : _entries) {
-        if (_time.elapsed_since_s(entry.last_time) > double(entry.interval_s)) {
+        if (due_time(entry) < now) {
             // Update the timestamp before potentially executing
             _time.shift_steady_time_by(entry.last_time, double(entry.interval_s));
 

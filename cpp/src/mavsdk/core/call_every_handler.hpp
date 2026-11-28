@@ -81,6 +81,9 @@ private:
         Cookie cookie{};
     };
 
+    // When the entry is next due: run_once() runs it once this is strictly past.
+    [[nodiscard]] SteadyTimePoint due_time(const Entry& entry) const;
+
     std::mutex _mutex{};
     std::list<Entry> _entries{};
     // Cookies that run_once() has found due but has not invoked yet, in order. Kept so that
