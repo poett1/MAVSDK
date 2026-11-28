@@ -11,6 +11,12 @@ Mavsdk::Mavsdk(Configuration configuration)
     _impl = std::make_shared<MavsdkImpl>(configuration);
 }
 
+Mavsdk::Mavsdk(
+    Configuration configuration, std::function<std::chrono::nanoseconds()> steady_time_source)
+{
+    _impl = std::make_shared<MavsdkImpl>(configuration, std::move(steady_time_source));
+}
+
 Mavsdk::~Mavsdk() = default;
 
 std::string Mavsdk::version() const
@@ -287,17 +293,6 @@ CompatibilityMode Mavsdk::Configuration::get_compatibility_mode() const
 void Mavsdk::Configuration::set_compatibility_mode(CompatibilityMode mode)
 {
     _compatibility_mode = mode;
-}
-
-void Mavsdk::Configuration::set_steady_time_source(
-    std::function<std::chrono::nanoseconds()> source)
-{
-    _steady_time_source = std::move(source);
-}
-
-std::function<std::chrono::nanoseconds()> Mavsdk::Configuration::get_steady_time_source() const
-{
-    return _steady_time_source;
 }
 
 void Mavsdk::intercept_incoming_messages_async(std::function<bool(mavlink_message_t&)> callback)

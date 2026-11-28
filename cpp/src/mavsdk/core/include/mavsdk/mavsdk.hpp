@@ -413,38 +413,6 @@ public:
          */
         void set_compatibility_mode(CompatibilityMode mode);
 
-        /**
-         * @brief Replace std::chrono::steady_clock as MAVSDK's local time base.
-         *
-         * Timeouts, periodic calls and time synchronization then use this clock,
-         * for example the clock of a simulation that runs faster or slower than
-         * real time or pauses. The function must be thread-safe and monotonic.
-         * An empty function (the default) uses std::chrono::steady_clock.
-         *
-         * The function is called very often, on MAVSDK's internal threads and on
-         * API threads, sometimes while internal locks are held. It must be fast,
-         * must not block and must not call into MAVSDK. A clock that jumps
-         * backwards (e.g. a simulation reset) needs a new Mavsdk instance.
-         *
-         * Some timing still uses the wall clock, such as the UDP remote expiry,
-         * FTP progress and the telemetry server's rate limiting (all on
-         * std::chrono::steady_clock), the autopilot time estimate (anchored to
-         * std::chrono::system_clock and realigned only at time synchronization
-         * samples) and a few plugin-internal timers (e.g. the offboard
-         * mode-change grace period).
-         *
-         * Only takes effect when the Configuration is passed to the Mavsdk
-         * constructor; set_configuration() keeps the existing source.
-         *
-         * @param source Function returning the current time since an arbitrary epoch.
-         */
-        void set_steady_time_source(std::function<std::chrono::nanoseconds()> source);
-
-        /**
-         * @brief Get the configured steady time source (empty if steady_clock is used).
-         */
-        std::function<std::chrono::nanoseconds()> get_steady_time_source() const;
-
     private:
         uint32_t _system_id;
         uint8_t _component_id;
@@ -454,7 +422,6 @@ public:
         MavType _mav_type;
         Autopilot _autopilot{Autopilot::Unknown};
         CompatibilityMode _compatibility_mode{CompatibilityMode::Auto};
-        std::function<std::chrono::nanoseconds()> _steady_time_source{};
 
         static ComponentType component_type_for_component_id(uint8_t component_id);
     };
@@ -476,6 +443,38 @@ public:
      * @param configuration Configuration to use in MAVSDK instance.
      */
     Mavsdk(Configuration configuration);
+
+    /**
+     * @brief Constructor with configuration and a local time base other than
+     * std::chrono::steady_clock.
+     *
+     * Timeouts, periodic calls and time synchronization then use `steady_time_source`
+     * instead of std::chrono::steady_clock, for example the clock of a simulation that
+     * runs faster or slower than real time or pauses. The local times used and returned
+     * by System::timesync_status(), System::local_to_autopilot_time_ns() and
+     * System::autopilot_to_local_time_ns() are then in this time base as well.
+     *
+     * The time source can only be set here, at construction, and stays fixed for the
+     * lifetime of the instance. A clock that jumps backwards (e.g. a simulation reset)
+     * needs a new Mavsdk instance.
+     *
+     * The function must be thread-safe and monotonic. It is called very often, on
+     * MAVSDK's internal threads and on API threads, sometimes while internal locks are
+     * held. It must be fast, must not block and must not call into MAVSDK.
+     *
+     * Some timing still uses the wall clock, such as the UDP remote expiry, FTP progress
+     * and the telemetry server's rate limiting (all on std::chrono::steady_clock), the
+     * autopilot time estimate (anchored to std::chrono::system_clock and realigned only at
+     * time synchronization samples) and a few plugin-internal timers (e.g. the offboard
+     * mode-change grace period).
+     *
+     * @param configuration Configuration to use in MAVSDK instance.
+     * @param steady_time_source Function returning the current time since an arbitrary
+     * epoch. An empty function uses std::chrono::steady_clock, as the constructor without
+     * it does.
+     */
+    Mavsdk(
+        Configuration configuration, std::function<std::chrono::nanoseconds()> steady_time_source);
 
     /**
      * @brief Destructor.
