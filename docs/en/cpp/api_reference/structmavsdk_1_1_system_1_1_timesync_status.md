@@ -18,7 +18,7 @@ Local times are in the [Mavsdk](classmavsdk_1_1_mavsdk.md) instance's local time
 
 bool [valid](#structmavsdk_1_1_system_1_1_timesync_status_1a2091defe6b58c364a3beff49ab551a9d) {false} - Enough round trips for an estimate.
 
-int64_t [local_time_ns](#structmavsdk_1_1_system_1_1_timesync_status_1a0d276e3bbe4fcf7441966239ec4f1127) {0} - Local time the offset refers to, in ns.
+int64_t [local_time_ns](#structmavsdk_1_1_system_1_1_timesync_status_1a0d276e3bbe4fcf7441966239ec4f1127) {0} - Local time the offset refers to (when the newest reply was received), in ns.
 
 int64_t [offset_ns](#structmavsdk_1_1_system_1_1_timesync_status_1aa2ea9343ef8b1d5acaf10ffb6fbc0cf9) {0} - [Autopilot](namespacemavsdk.md#namespacemavsdk_1aba05635d1785223a4d7b457ae0407297) minus local time at local_time_ns, in ns.
 
@@ -49,7 +49,7 @@ int64_t mavsdk::System::TimesyncStatus::local_time_ns {0}
 ```
 
 
-Local time the offset refers to, in ns.
+Local time the offset refers to (when the newest reply was received), in ns.
 
 
 ### offset_ns {#structmavsdk_1_1_system_1_1_timesync_status_1aa2ea9343ef8b1d5acaf10ffb6fbc0cf9}

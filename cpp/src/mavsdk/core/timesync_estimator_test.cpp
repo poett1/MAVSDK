@@ -2,8 +2,11 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cmath>
+#include <iterator>
 #include <random>
+#include <vector>
 
 using namespace mavsdk;
 
@@ -248,7 +251,8 @@ TEST(TimesyncEstimator, ExactFitWithZeroRoundTripAndNonzeroDrift)
     ASSERT_TRUE(est.valid);
     EXPECT_EQ(est.exchanges, 10u);
     EXPECT_NEAR(est.drift_ppm, 100.0, 1e-6);
-    EXPECT_LE(est.uncertainty_ns, 1);
+    // The rounding of the stamps, rounded up to whole nanoseconds.
+    EXPECT_LE(est.uncertainty_ns, 2);
 
     // Remote time follows local + offset + 100 ppm of the time since the first exchange.
     for (int64_t i : {int64_t{0}, int64_t{5}, int64_t{9}, int64_t{20}, int64_t{100}}) {
@@ -346,12 +350,155 @@ TEST(TimesyncEstimator, UncertaintyCoversTheRoundingOfZeroRoundTripStamps)
     const auto& est = estimator.estimate();
     ASSERT_TRUE(est.valid);
     EXPECT_EQ(est.exchanges, 4u);
-    EXPECT_EQ(est.local_ns, start + bounds[3].relative_send_ns);
-    const double truth = true_offset(bounds[3].relative_send_ns);
-    EXPECT_NEAR(truth, -22'370'334.0, 1.0);
+    // The true offset is -22,370,334 ns at the last send time; the estimate refers to the
+    // last receive time, 2 ms later.
+    EXPECT_NEAR(true_offset(bounds[3].relative_send_ns), -22'370'334.0, 1.0);
+    const int64_t last_recv =
+        start + bounds[3].relative_send_ns + (bounds[3].upper_ns - bounds[3].lower_ns);
+    EXPECT_EQ(est.local_ns, last_recv);
+    const double truth = true_offset(est.local_ns - start);
     EXPECT_LE(std::abs(static_cast<double>(est.offset_ns) - truth), est.uncertainty_ns)
         << "offset " << est.offset_ns << ", uncertainty " << est.uncertainty_ns;
     EXPECT_GT(est.uncertainty_ns, 0);
+}
+
+namespace {
+
+// A remote clock whose offset is phase_ns + drift_ppm * local time (from local time 0), so
+// that the true offset is known at any local time.
+struct DriftingClock {
+    double phase_ns;
+    double drift_ppm;
+
+    double offset_at(int64_t local_ns) const
+    {
+        return phase_ns + static_cast<double>(local_ns) * drift_ppm * 1e-6;
+    }
+
+    // An exchange sent at send_ns with the given round trip, which the remote stamps
+    // stamp_delay_ns after it was sent, rounded to whole nanoseconds.
+    TimesyncEstimator::Exchange
+    exchange(int64_t send_ns, int64_t round_trip_ns, int64_t stamp_delay_ns) const
+    {
+        const int64_t stamped = send_ns + stamp_delay_ns;
+        return {send_ns, stamped + std::llround(offset_at(stamped)), send_ns + round_trip_ns};
+    }
+};
+
+void expect_true_offset_within_uncertainty(
+    const DriftingClock& clock, const std::vector<TimesyncEstimator::Exchange>& exchanges)
+{
+    TimesyncEstimator estimator;
+    int64_t newest_recv = 0;
+    for (const auto& e : exchanges) {
+        estimator.add(e);
+        newest_recv = std::max(newest_recv, e.local_recv_ns);
+    }
+    const auto& est = estimator.estimate();
+    ASSERT_TRUE(est.valid);
+    // The exchanges all lie on one clock line, so none is dropped as inconsistent.
+    EXPECT_EQ(est.exchanges, exchanges.size());
+    // The estimate refers to the newest reply's receive time.
+    EXPECT_EQ(est.local_ns, newest_recv);
+    const double error = static_cast<double>(est.offset_ns) - clock.offset_at(est.local_ns);
+    EXPECT_LE(std::abs(error), static_cast<double>(est.uncertainty_ns))
+        << "offset " << est.offset_ns << ", uncertainty " << est.uncertainty_ns;
+    // The conversions agree with the clock wherever the exchanges are.
+    for (const auto& e : exchanges) {
+        for (const int64_t local : {e.local_send_ns, e.local_recv_ns}) {
+            const double remote = static_cast<double>(local) + clock.offset_at(local);
+            EXPECT_LE(
+                std::abs(static_cast<double>(TimesyncEstimator::to_remote(est, local)) - remote),
+                static_cast<double>(est.uncertainty_ns) + 1.0)
+                << "at " << local;
+        }
+    }
+}
+
+} // namespace
+
+// The remote stamps a request somewhere within its round trip, and the offset moves by the
+// drift times the round trip meanwhile: a request sent at 100 s with a 3 ms round trip
+// that the remote stamps at the very end gives remote - local_recv = offset(local_recv),
+// which is drift * 3 ms above offset(local_send). The upper bound holds at the send time
+// and the lower bound at the receive time. Zero-round-trip exchanges pin the line to the
+// nanosecond, so taking both bounds at the send time finds such exchanges inconsistent
+// (or the true offset outside the uncertainty) once drift * round trip exceeds the
+// rounding of the stamps: 6 us at 2000 ppm, 300 ns at 100 ppm.
+TEST(TimesyncEstimator, BoundsHoldAtTheirOwnTimesWithinARoundTrip)
+{
+    for (const double drift_ppm : {2000.0, -2000.0, 100.0, -100.0}) {
+        for (const bool stamped_late : {true, false}) {
+            SCOPED_TRACE(
+                testing::Message()
+                << drift_ppm << " ppm, stamped " << (stamped_late ? "at the end" : "at the start"));
+            const DriftingClock clock{1'230 * ms + 0.25, drift_ppm};
+            std::vector<TimesyncEstimator::Exchange> exchanges;
+            // Zero round trips, as when both sides stamp within one tick of a shared
+            // clock.
+            for (const int64_t send : {100 * s, 100 * s + 100 * ms, 100 * s + 200 * ms}) {
+                exchanges.push_back(clock.exchange(send, 0, 0));
+            }
+            // Millisecond round trips over the following ten seconds.
+            for (int i = 1; i <= 10; ++i) {
+                const int64_t round_trip = 3 * ms;
+                exchanges.push_back(
+                    clock.exchange(100 * s + i * s, round_trip, stamped_late ? round_trip : 0));
+            }
+            expect_true_offset_within_uncertainty(clock, exchanges);
+        }
+    }
+}
+
+// Three random cases (remote stamps at a random moment within round trips of up to 4 ms)
+// where taking both bounds at the send time put the true offset outside the uncertainty,
+// by up to 1.4 ms.
+TEST(TimesyncEstimator, TrueOffsetWithinUncertaintyForRandomStampsWithinTheRoundTrip)
+{
+    struct Case {
+        DriftingClock clock;
+        std::vector<TimesyncEstimator::Exchange> exchanges;
+    };
+    const Case cases[] = {
+        {{0.7780052309, 1940.762308510650},
+         {
+             {14178379861, 14205896727, 14178379861},
+             {14460236721, 14488300604, 14460236721},
+             {14654794676, 14684563100, 14657835242},
+             {14749603053, 14778259565, 14751438707},
+             {14970050822, 14999104133, 14970050822},
+             {15019324352, 15048473291, 15019324352},
+             {15152300239, 15181707253, 15152300239},
+             {26777064243, 26831197211, 26779229286},
+             {26822663740, 26874720156, 26822663740},
+             {35846360513, 35917591462, 35849395972},
+         }},
+        {{0.5584777022, 1829.780236204430},
+         {
+             {110703571, 112080416, 113834435},
+             {126574641, 126806245, 126574641},
+             {309437847, 310061806, 309584685},
+             {438355316, 439319950, 438807079},
+             {477489676, 482019588, 481142592},
+             {3247601448, 3253613569, 3247924808},
+             {3451444142, 3457759527, 3451444142},
+             {12677904443, 12701214380, 12678127219},
+         }},
+        {{0.8461010553, 925.132669828219},
+         {
+             {11730711310, 11741563775, 11730711310},
+             {11801405273, 11812323139, 11801405273},
+             {19426558535, 19445368459, 19427395611},
+             {19655644544, 19673828624, 19655644544},
+             {19761190336, 19779533357, 19761446448},
+             {19944482460, 19964072813, 19947487310},
+             {20228350858, 20247426587, 20228966163},
+         }},
+    };
+    for (size_t i = 0; i < std::size(cases); ++i) {
+        SCOPED_TRACE(i);
+        expect_true_offset_within_uncertainty(cases[i].clock, cases[i].exchanges);
+    }
 }
 
 namespace {
@@ -399,7 +546,9 @@ TEST(TimesyncEstimator, FitsALineAtEitherEndOfTheDriftRange)
         ASSERT_TRUE(est.valid);
         EXPECT_EQ(est.exchanges, 4u);
         EXPECT_NEAR(est.drift_ppm, drift_ppm, 1e-6);
-        EXPECT_LE(est.uncertainty_ns, 1);
+        // The rounding of the stamps, extrapolated over the window and rounded up to whole
+        // nanoseconds.
+        EXPECT_LE(est.uncertainty_ns, 3);
         for (const int64_t local : PinnedLine::sends) {
             EXPECT_NEAR(
                 static_cast<double>(TimesyncEstimator::to_remote(est, local)),

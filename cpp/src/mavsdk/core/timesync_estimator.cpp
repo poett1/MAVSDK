@@ -30,19 +30,42 @@ void TimesyncEstimator::add(const Exchange& exchange)
 
 void TimesyncEstimator::interval(double drift_ppm, double& lo, double& hi, size_t first) const
 {
-    // Times relative to the newest exchange, offsets relative to _base_ns, both in doubles:
-    // the window is at most minutes long, so the values stay far inside double precision.
-    const int64_t t_ref = _exchanges.back().local_send_ns;
+    // The clock line is offset(t) = offset_ref + rate * (t - _ref_ns). The remote stamps
+    // remote_ns at some local time h between local_send_ns and local_recv_ns, so
+    // remote_ns = h + offset(h). The remote clock t + offset(t) only moves forward, so
+    //
+    //     local_send_ns + offset(local_send_ns) <= remote_ns
+    //                                          <= local_recv_ns + offset(local_recv_ns)
+    //
+    // which bounds the line from above at the send time and from below at the receive
+    // time:
+    //
+    //     offset(local_send_ns) <= remote_ns - local_send_ns
+    //     offset(local_recv_ns) >= remote_ns - local_recv_ns
+    //
+    // At the reference time these become
+    //
+    //     offset_ref <= remote_ns - local_send_ns - rate * (local_send_ns - _ref_ns)
+    //     offset_ref >= remote_ns - local_recv_ns - rate * (local_recv_ns - _ref_ns)
+    //
+    // Taking both at one time, as if the offset did not move during the round trip, is
+    // off by up to the drift times the round trip, which can be more than the uncertainty
+    // when exchanges with a zero round trip pin the line.
+    //
+    // Times relative to the reference, offsets relative to _base_ns, both in doubles: the
+    // window is at most minutes long, so the values stay far inside double precision.
     const double rate = drift_ppm * 1e-6;
     lo = -std::numeric_limits<double>::infinity();
     hi = std::numeric_limits<double>::infinity();
     for (auto it = _exchanges.begin() + static_cast<std::ptrdiff_t>(first); it != _exchanges.end();
          ++it) {
         const auto& e = *it;
-        const double t = static_cast<double>(e.local_send_ns - t_ref);
-        const double drift = rate * t;
-        lo = std::max(lo, static_cast<double>(e.remote_ns - e.local_recv_ns - _base_ns) - drift);
-        hi = std::min(hi, static_cast<double>(e.remote_ns - e.local_send_ns - _base_ns) - drift);
+        const double t_send = static_cast<double>(e.local_send_ns - _ref_ns);
+        const double t_recv = static_cast<double>(e.local_recv_ns - _ref_ns);
+        lo = std::max(
+            lo, static_cast<double>(e.remote_ns - e.local_recv_ns - _base_ns) - rate * t_recv);
+        hi = std::min(
+            hi, static_cast<double>(e.remote_ns - e.local_send_ns - _base_ns) - rate * t_send);
     }
     // Every stamp is a whole number of nanoseconds, so each bound can be off by up to
     // ROUNDING_NS. Widening both by that keeps every offset the rounded stamps allow,
@@ -186,8 +209,7 @@ void TimesyncEstimator::update()
         return;
     }
 
-    const auto& newest = _exchanges.back();
-    _base_ns = newest.remote_ns - newest.local_recv_ns;
+    set_reference();
 
     // A single exchange cannot tell drift; keep it at zero rather than at whatever end of
     // the flat search range the search lands on.
@@ -198,14 +220,15 @@ void TimesyncEstimator::update()
     if (!band_fits(hi - lo)) {
         // No line fits: a clock stepped. The newest exchange is the one to trust.
         drop_inconsistent();
+        set_reference();
         drift_ppm = _exchanges.size() > 1 ? best_drift() : 0.0;
         interval(drift_ppm, lo, hi);
     }
 
     // The true clock line may have any drift that still fits, and each gives its own
-    // interval. All exchanges lie at or before the reference time, so both interval edges
-    // rise with the drift: the offsets any fitting line allows run from the lower edge at
-    // the smallest fitting drift to the upper edge at the largest.
+    // interval. Every send and receive time lies at or before the reference time, so both
+    // interval edges rise with the drift: the offsets any fitting line allows run from the
+    // lower edge at the smallest fitting drift to the upper edge at the largest.
     double drift_min = drift_ppm;
     double drift_max = drift_ppm;
     if (_exchanges.size() > 1) {
@@ -239,10 +262,27 @@ void TimesyncEstimator::update()
 
     _estimate.exchanges = static_cast<uint32_t>(_exchanges.size());
     _estimate.valid = _estimate.exchanges >= MIN_EXCHANGES;
-    _estimate.local_ns = newest.local_send_ns;
-    _estimate.offset_ns = _base_ns + static_cast<int64_t>(std::llround(centre));
+    _estimate.local_ns = _ref_ns;
+    const double rounded_centre = std::round(centre);
+    _estimate.offset_ns = _base_ns + static_cast<int64_t>(rounded_centre);
     _estimate.drift_ppm = drift_ppm;
-    _estimate.uncertainty_ns = static_cast<int64_t>(std::llround(reach));
+    // Rounded up, and including the rounding of the offset, so that it still covers every
+    // fitting line from the whole-nanosecond offset_ns.
+    _estimate.uncertainty_ns =
+        static_cast<int64_t>(std::ceil(reach + std::abs(rounded_centre - centre)));
+}
+
+void TimesyncEstimator::set_reference()
+{
+    // The latest time any exchange of the window bounds the line at, so that all bounds
+    // lie at or before it: the newest exchange's receive time, as replies come in order,
+    // but taken as the maximum so that one added out of order is covered as well.
+    _ref_ns = _exchanges.front().local_recv_ns;
+    for (const auto& e : _exchanges) {
+        _ref_ns = std::max(_ref_ns, e.local_recv_ns);
+    }
+    const auto& newest = _exchanges.back();
+    _base_ns = newest.remote_ns - newest.local_recv_ns;
 }
 
 int64_t TimesyncEstimator::to_remote(const Estimate& estimate, int64_t local_ns)

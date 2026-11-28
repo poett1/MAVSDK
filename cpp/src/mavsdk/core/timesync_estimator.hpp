@@ -13,16 +13,19 @@ namespace mavsdk {
  * Estimates the offset and drift between the local clock and a remote clock from
  * TIMESYNC exchanges, without assuming that both legs of the round trip take equally long.
  *
- * Every exchange bounds the true offset (remote minus local):
+ * Every exchange bounds the true offset (remote minus local), at the times the bounds hold:
  *
- *     remote - local_recv  <=  offset  <=  remote - local_send
+ *     offset(local_send)  <=  remote - local_send
+ *     offset(local_recv)  >=  remote - local_recv
  *
- * whatever the link asymmetry. A remote that stamps its receive time late (ArduPilot
- * stamps when its main loop gets to the message, up to a whole loop after arrival) moves
- * the round-trip midpoint by half that wait, but never breaks the bounds. The estimator
- * fits the line offset(t) = offset + drift * t that passes between all bounds in the
- * window with the widest margin and reports the centre of the remaining interval. The
- * uncertainty covers every line that fits, so the true offset is never further away.
+ * whatever the link asymmetry and whenever within the round trip the remote stamps the
+ * request. A remote that stamps its receive time late (ArduPilot stamps when its main loop
+ * gets to the message, up to a whole loop after arrival) moves the round-trip midpoint by
+ * half that wait, but never breaks the bounds. The estimator fits the line
+ * offset(t) = offset + drift * t that passes between all bounds in the window with the
+ * widest margin and reports the centre of the remaining interval at the newest receive
+ * time. The uncertainty covers every line that fits, so the true offset is never further
+ * away.
  *
  * If no line fits (a clock stepped, e.g. the autopilot rebooted), the oldest exchanges are
  * dropped until one does.
@@ -37,7 +40,8 @@ public:
 
     struct Estimate {
         bool valid{false};
-        int64_t local_ns{0}; // local time the offset below refers to
+        int64_t local_ns{0}; // local time the offset below refers to: the newest reply's
+                             // receive time
         int64_t offset_ns{0}; // remote minus local, at local_ns
         double drift_ppm{0.0}; // how much faster the remote clock runs, in ppm
         int64_t uncertainty_ns{0}; // farthest the true offset at local_ns can be from offset_ns
@@ -60,9 +64,9 @@ public:
     static constexpr double MAX_DRIFT_PPM = 10000.0;
 
 private:
-    // Feasible interval [lo, hi] of the offset at the newest exchange for a given drift,
-    // relative to _base_ns, using the exchanges from index first on. Each bound is widened
-    // by ROUNDING_NS for the rounding of the stamps.
+    // Feasible interval [lo, hi] of the offset at the reference time _ref_ns for a given
+    // drift, relative to _base_ns, using the exchanges from index first on. Each bound is
+    // widened by ROUNDING_NS for the rounding of the stamps.
     void interval(double drift_ppm, double& lo, double& hi, size_t first = 0) const;
     double width(double drift_ppm, size_t first = 0) const;
     double best_drift(size_t first = 0) const;
@@ -81,10 +85,14 @@ private:
     // Drift between inside (fits) and outside where the band closes.
     double feasible_drift_edge(double inside, double outside) const;
     void update();
+    // Sets _ref_ns and _base_ns from the exchanges in the window.
+    void set_reference();
 
     int64_t _window_ns;
     std::deque<Exchange> _exchanges{};
     int64_t _base_ns{0};
+    // Time the offsets are computed at: the latest receive time in the window.
+    int64_t _ref_ns{0};
     Estimate _estimate{};
 };
 

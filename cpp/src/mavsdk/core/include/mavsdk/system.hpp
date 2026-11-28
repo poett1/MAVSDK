@@ -207,7 +207,8 @@ public:
      */
     struct TimesyncStatus {
         bool valid{false}; /**< @brief Enough round trips for an estimate. */
-        int64_t local_time_ns{0}; /**< @brief Local time the offset refers to, in ns. */
+        int64_t local_time_ns{0}; /**< @brief Local time the offset refers to (when the newest
+                                     reply was received), in ns. */
         int64_t offset_ns{0}; /**< @brief Autopilot minus local time at local_time_ns, in ns. */
         double drift_ppm{0.0}; /**< @brief How much faster the autopilot clock runs, in ppm. */
         int64_t uncertainty_ns{0}; /**< @brief Farthest the true offset can be, at local_time_ns. */
