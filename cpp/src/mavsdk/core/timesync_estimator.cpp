@@ -81,19 +81,35 @@ double TimesyncEstimator::best_drift(size_t first) const
     }
     const double found = (a + b) / 2.0;
     // The search ends near the widest band, not on it. That only matters when the band has
-    // no width to spare: exchanges whose request and reply fall within one tick of a clock
-    // both sides share (e.g. a stepped simulation) have zero round trip, each pins the
-    // offset to a point, and only the exact drift passes through all of them. Take the line
-    // through the outermost such exchanges and keep it if every exchange fits it within
-    // the nanosecond rounding of the stamps. Exchanges that no line fits stay rejected.
-    if (width(found, first) < 0.0) {
-        const auto exact_fit = exact_drift(first);
-        if (exact_fit && width(*exact_fit, first) > width(found, first) &&
-            band_fits(width(*exact_fit, first))) {
-            return *exact_fit;
+    // no width to spare and the search lands just outside it, so then also try the drifts
+    // where such a band can sit exactly and keep the widest:
+    //
+    // - Either end of the search range. The search never evaluates them, but the widest
+    //   band can be at one, and when exactly one drift fits, that can be the end itself.
+    // - The line through the outermost zero-round-trip exchanges. Exchanges whose request
+    //   and reply fall within one tick of a clock both sides share (e.g. a stepped
+    //   simulation) each pin the offset to a point, and only the exact drift passes through
+    //   all of them.
+    //
+    // The caller decides whether the band fits, within the nanosecond rounding of the
+    // stamps, so exchanges that no line fits stay rejected.
+    double best = found;
+    double best_width = width(found, first);
+    if (best_width < 0.0) {
+        const auto consider = [&](double drift_ppm) {
+            const double w = width(drift_ppm, first);
+            if (w > best_width) {
+                best = drift_ppm;
+                best_width = w;
+            }
+        };
+        consider(-MAX_DRIFT_PPM);
+        consider(MAX_DRIFT_PPM);
+        if (const auto exact_fit = exact_drift(first)) {
+            consider(*exact_fit);
         }
     }
-    return found;
+    return best;
 }
 
 std::optional<double> TimesyncEstimator::exact_drift(size_t first) const

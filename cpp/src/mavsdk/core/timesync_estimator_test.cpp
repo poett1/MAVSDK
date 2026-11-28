@@ -305,3 +305,74 @@ TEST(TimesyncEstimator, ZeroRoundTripClockStepDropsTheOldClock)
     EXPECT_EQ(est.drift_ppm, 0.0);
     EXPECT_EQ(est.offset_ns, after);
 }
+
+namespace {
+
+// Four exchanges on a line with the given drift and a 1.23 s offset at the first: the first
+// with zero round trip pins the line, the others have a 100 ns round trip, and the third is
+// stamped 100 ns late by the remote. Together they bound the drift from both sides, so only
+// the exact drift fits.
+struct PinnedLine {
+    double drift_ppm;
+    static constexpr int64_t first = 100 * s;
+    static constexpr int64_t sends[] = {100 * s, 101 * s, 159 * s, 160 * s};
+
+    // Whole seconds at 10,000 ppm, so the line is a whole number of nanoseconds there.
+    int64_t offset_at(int64_t local) const
+    {
+        return 1'230 * ms + static_cast<int64_t>(std::llround(
+                                static_cast<double>(local - first) * drift_ppm * 1e-6));
+    }
+
+    void add_to(TimesyncEstimator& estimator) const
+    {
+        constexpr int64_t round_trips[] = {0, 100, 100, 100};
+        constexpr int64_t remote_late[] = {0, 0, 100, 0};
+        for (int i = 0; i < 4; ++i) {
+            const int64_t send = sends[i];
+            estimator.add({send, send + offset_at(send) + remote_late[i], send + round_trips[i]});
+        }
+    }
+};
+
+} // namespace
+
+// A line at exactly either end of the drift range the search covers fits there.
+TEST(TimesyncEstimator, FitsALineAtEitherEndOfTheDriftRange)
+{
+    for (const double drift_ppm :
+         {TimesyncEstimator::MAX_DRIFT_PPM, -TimesyncEstimator::MAX_DRIFT_PPM}) {
+        SCOPED_TRACE(drift_ppm);
+        const PinnedLine line{drift_ppm};
+        TimesyncEstimator estimator;
+        line.add_to(estimator);
+
+        const auto& est = estimator.estimate();
+        ASSERT_TRUE(est.valid);
+        EXPECT_EQ(est.exchanges, 4u);
+        EXPECT_NEAR(est.drift_ppm, drift_ppm, 1e-6);
+        EXPECT_LE(est.uncertainty_ns, 1);
+        for (const int64_t local : PinnedLine::sends) {
+            EXPECT_NEAR(
+                static_cast<double>(TimesyncEstimator::to_remote(est, local)),
+                static_cast<double>(local + line.offset_at(local)),
+                1.0);
+        }
+    }
+}
+
+// The same exchanges on a line just beyond the drift range fit no line the search covers,
+// so they are found inconsistent rather than fitted at the end of the range.
+TEST(TimesyncEstimator, RejectsALineBeyondTheDriftRange)
+{
+    for (const double drift_ppm :
+         {TimesyncEstimator::MAX_DRIFT_PPM + 100.0, -TimesyncEstimator::MAX_DRIFT_PPM - 100.0}) {
+        SCOPED_TRACE(drift_ppm);
+        TimesyncEstimator estimator;
+        PinnedLine{drift_ppm}.add_to(estimator);
+
+        const auto& est = estimator.estimate();
+        EXPECT_LT(est.exchanges, 4u);
+        EXPECT_LE(std::abs(est.drift_ppm), TimesyncEstimator::MAX_DRIFT_PPM);
+    }
+}
