@@ -24,6 +24,7 @@ public:
     virtual SystemTimePoint system_time();
     // Replaces std::chrono::steady_clock as the source of steady_time(), and so of
     // everything built on it. An empty function restores steady_clock.
+    // Time::elapsed_ms()/elapsed_us() still read std::chrono::steady_clock.
     void set_steady_time_source(SteadyTimeSource source);
     bool has_steady_time_source() const;
     double elapsed_s();

@@ -421,6 +421,12 @@ public:
          * real time or pauses. The function must be thread-safe and monotonic.
          * An empty function (the default) uses std::chrono::steady_clock.
          *
+         * A few wall-clock watchdogs (UDP remote expiry, FTP progress, the telemetry
+         * server's rate limiting) still use std::chrono::steady_clock.
+         *
+         * Set it before the instance is used: switching sources on a running instance
+         * leaves pending timeouts scheduled in the previous clock's time base.
+         *
          * @param source Function returning the current time since an arbitrary epoch.
          */
         void set_steady_time_source(std::function<std::chrono::nanoseconds()> source);
