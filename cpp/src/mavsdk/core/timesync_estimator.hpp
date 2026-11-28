@@ -52,6 +52,11 @@ public:
 
     void add(const Exchange& exchange);
     void reset();
+    // The step of the local clock (e.g. a simulated clock that advances in whole
+    // milliseconds): its stamps may be off from the true time by up to that much, so an
+    // exchange with a zero round trip only pins the offset to within it. The default of
+    // 1 ns takes the stamps as exact to their rounding. Set it before adding exchanges.
+    void set_local_resolution_ns(int64_t resolution_ns);
     const Estimate& estimate() const { return _estimate; }
 
     static int64_t to_remote(const Estimate& estimate, int64_t local_ns);
@@ -66,7 +71,7 @@ public:
 private:
     // Feasible interval [lo, hi] of the offset at the reference time _ref_ns for a given
     // drift, relative to _base_ns, using the exchanges from index first on. Each bound is
-    // widened by ROUNDING_NS for the rounding of the stamps.
+    // widened by _slack_ns for the rounding and resolution of the stamps.
     void interval(double drift_ppm, double& lo, double& hi, size_t first = 0) const;
     double width(double drift_ppm, size_t first = 0) const;
     double best_drift(size_t first = 0) const;
@@ -93,6 +98,9 @@ private:
     int64_t _base_ns{0};
     // Time the offsets are computed at: the latest receive time in the window.
     int64_t _ref_ns{0};
+    // How far interval() widens each bound: ROUNDING_NS, plus the local resolution if
+    // that is coarser than a nanosecond.
+    double _slack_ns{ROUNDING_NS};
     Estimate _estimate{};
 };
 

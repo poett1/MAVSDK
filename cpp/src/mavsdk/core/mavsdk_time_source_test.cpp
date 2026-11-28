@@ -7,6 +7,7 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <condition_variable>
 #include <deque>
 #include <limits>
@@ -551,6 +552,12 @@ public:
     // that clock advance in between. Returns whether a request came.
     bool answer_request_at(int64_t ts1_ns)
     {
+        return answer_request_at(ts1_ns, ts1_ns + _offset_ns);
+    }
+
+    // The same with the autopilot time tc1_ns given.
+    bool answer_request_at(int64_t ts1_ns, int64_t tc1_ns)
+    {
         std::unique_lock<std::mutex> lock(_mutex);
         const bool found = _cv.wait_for(lock, 1s, [&]() {
             while (!_requests.empty() && _requests.front() != ts1_ns) {
@@ -566,7 +573,7 @@ public:
 
         mavlink_message_t message;
         mavlink_msg_timesync_pack_chan(
-            SYSTEM_ID, COMPONENT_ID, CHANNEL, &message, ts1_ns + _offset_ns, ts1_ns, 0, 0);
+            SYSTEM_ID, COMPONENT_ID, CHANNEL, &message, tc1_ns, ts1_ns, 0, 0);
         send(message);
         return true;
     }
@@ -658,4 +665,67 @@ TEST(TimeSource, TimesyncFitsRepliesWithinOneTickOfASharedClock)
     const int64_t local_ns = now_ns.load();
     EXPECT_EQ(system->local_to_autopilot_time_ns(local_ns), local_ns + offset_ns);
     EXPECT_EQ(system->autopilot_to_local_time_ns(local_ns + offset_ns), local_ns);
+}
+
+// A local clock that advances in 1 ms steps, declared to the constructor: the autopilot
+// answers each request at a true time within the step the request was read in, from a
+// clock that runs 200 ppm fast. Request and reply read the same step, so each exchange has
+// a zero round trip in local time, which only pins the offset to within the step.
+TEST(TimeSource, TimesyncWithASteppedClockCountsTheResolution)
+{
+    constexpr int64_t step_ns = 1'000'000;
+    constexpr int64_t start_ns = 100'000'000'000;
+    std::atomic<int64_t> now_ns{start_ns};
+    Mavsdk mavsdk{
+        Mavsdk::Configuration{ComponentType::GroundStation},
+        [&now_ns]() { return std::chrono::nanoseconds(now_ns.load()); },
+        std::chrono::nanoseconds(step_ns)};
+    ASSERT_EQ(mavsdk.add_any_connection("raw://"), ConnectionResult::Success);
+
+    constexpr int64_t offset_ns = 1'234'567'891;
+    constexpr double drift_ppm = 200.0;
+    // The autopilot clock at a true local time.
+    const auto autopilot_at = [](double true_local_ns) {
+        return true_local_ns + static_cast<double>(offset_ns) +
+               (true_local_ns - static_cast<double>(start_ns)) * drift_ppm * 1e-6;
+    };
+
+    SharedClockAutopilot autopilot{mavsdk, offset_ns};
+    ASSERT_TRUE(autopilot.heartbeat());
+    ASSERT_EQ(mavsdk.systems().size(), 1u);
+    const auto system = mavsdk.systems().front();
+    system->enable_timesync();
+
+    // 130 to 150 ms between requests, more than the timesync interval, so that one is due
+    // each time; the autopilot stamps a true time a varying fraction of the way into the
+    // step.
+    int answered = 0;
+    bool lost = false;
+    for (int step = 0; step < 200 && answered < 40; ++step) {
+        now_ns += 130 * step_ns + (step % 3) * 10 * step_ns;
+        ASSERT_TRUE(autopilot.heartbeat());
+        const int64_t ts1 = now_ns.load();
+        const double true_stamped = static_cast<double>(ts1) + (step % 7) * step_ns / 7.0;
+        if (autopilot.answer_request_at(ts1, std::llround(autopilot_at(true_stamped)))) {
+            ++answered;
+            ASSERT_TRUE(autopilot.heartbeat());
+            const auto status = system->timesync_status();
+            if (answered > 3 && !status.valid) {
+                lost = true;
+            }
+        }
+    }
+    ASSERT_EQ(answered, 40);
+    EXPECT_FALSE(lost);
+
+    const auto status = system->timesync_status();
+    ASSERT_TRUE(status.valid);
+    EXPECT_EQ(status.exchanges, 40u);
+    EXPECT_LT(std::abs(status.drift_ppm), 2000.0);
+    EXPECT_GE(status.uncertainty_ns, step_ns / 2);
+    const double true_offset = autopilot_at(static_cast<double>(status.local_time_ns)) -
+                               static_cast<double>(status.local_time_ns);
+    EXPECT_LE(
+        std::abs(static_cast<double>(status.offset_ns) - true_offset),
+        static_cast<double>(status.uncertainty_ns));
 }

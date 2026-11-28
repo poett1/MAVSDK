@@ -28,6 +28,13 @@ void Timesync::enable()
         // An exchange, not a check and then a store, as it may be called from any thread.
         return;
     }
+    {
+        // Before any exchange: the local stamps are only as fine as the clock they come
+        // from.
+        std::lock_guard<std::mutex> lock(_estimator_mutex);
+        _estimator.set_local_resolution_ns(
+            _system_impl.get_time().steady_time_resolution().count());
+    }
     _system_impl.register_mavlink_message_handler(
         MAVLINK_MSG_ID_TIMESYNC,
         [this](const mavlink_message_t& message) { process_timesync(message); },

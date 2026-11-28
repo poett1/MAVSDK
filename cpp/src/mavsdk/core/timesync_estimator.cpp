@@ -9,6 +9,21 @@ namespace mavsdk {
 
 TimesyncEstimator::TimesyncEstimator(int64_t window_ns) : _window_ns(window_ns) {}
 
+void TimesyncEstimator::set_local_resolution_ns(int64_t resolution_ns)
+{
+    // A local stamp t of a clock with this resolution was taken at a true time t' within
+    // resolution_ns of it, either way (whether the clock truncates or rounds). A bound
+    // that holds at t' moves by (t - t') * (1 + rate) when taken at t instead (the offset
+    // bound changes with the time by -1, and the line by the drift rate), so by at most
+    // resolution_ns * (1 + MAX_DRIFT_PPM * 1e-6). The widening is the same for every
+    // drift, which keeps the width concave and the interval edges rising with the drift.
+    _slack_ns = ROUNDING_NS;
+    if (resolution_ns > 1) {
+        _slack_ns += static_cast<double>(resolution_ns) * (1.0 + MAX_DRIFT_PPM * 1e-6);
+    }
+    update();
+}
+
 void TimesyncEstimator::reset()
 {
     _exchanges.clear();
@@ -68,10 +83,11 @@ void TimesyncEstimator::interval(double drift_ppm, double& lo, double& hi, size_
             hi, static_cast<double>(e.remote_ns - e.local_send_ns - _base_ns) - rate * t_send);
     }
     // Every stamp is a whole number of nanoseconds, so each bound can be off by up to
-    // ROUNDING_NS. Widening both by that keeps every offset the rounded stamps allow,
-    // including that of a line the exchanges sit on exactly.
-    lo -= ROUNDING_NS;
-    hi += ROUNDING_NS;
+    // ROUNDING_NS, and by the local resolution if the local clock is coarser (see
+    // set_local_resolution_ns()). Widening both by that keeps every offset the stamps
+    // allow, including that of a line the exchanges sit on exactly.
+    lo -= _slack_ns;
+    hi += _slack_ns;
 }
 
 double TimesyncEstimator::width(double drift_ppm, size_t first) const

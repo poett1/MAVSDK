@@ -500,6 +500,33 @@ public:
         Configuration configuration, std::function<std::chrono::nanoseconds()> steady_time_source);
 
     /**
+     * @brief Constructor with configuration, a local time base other than
+     * std::chrono::steady_clock, and the resolution of that time base.
+     *
+     * The same as Mavsdk(Configuration, std::function<std::chrono::nanoseconds()>), for a
+     * coarse or stepped clock, e.g. a simulated clock that advances in whole milliseconds.
+     * Its readings may be off from the true time by up to `steady_time_resolution`.
+     *
+     * Time synchronization takes that into account: a TIMESYNC request and reply read at
+     * the same step of the clock do not pin the offset to the autopilot clock exactly, but
+     * only to within the resolution, and System::TimesyncStatus::uncertainty_ns includes
+     * it. Without it, such exchanges look exact, which yields a spurious drift (one step
+     * over the time between two of them) and, with any real drift, exchanges that seem
+     * inconsistent and get dropped.
+     *
+     * @param configuration Configuration to use in MAVSDK instance.
+     * @param steady_time_source Function returning the current time since an arbitrary
+     * epoch. An empty function uses std::chrono::steady_clock, as the constructor without
+     * it does.
+     * @param steady_time_resolution The step of `steady_time_source`. Values below 1 ns
+     * count as 1 ns, which is what the other constructors assume.
+     */
+    Mavsdk(
+        Configuration configuration,
+        std::function<std::chrono::nanoseconds()> steady_time_source,
+        std::chrono::nanoseconds steady_time_resolution);
+
+    /**
      * @brief Destructor.
      *
      * Disconnects all connected vehicles and releases all resources.

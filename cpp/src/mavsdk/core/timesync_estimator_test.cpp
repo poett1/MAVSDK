@@ -573,3 +573,67 @@ TEST(TimesyncEstimator, RejectsALineBeyondTheDriftRange)
         EXPECT_LE(std::abs(est.drift_ppm), TimesyncEstimator::MAX_DRIFT_PPM);
     }
 }
+
+// A local clock that advances in 1 ms steps, e.g. a simulated clock: requests and replies
+// within one step read the same, so most exchanges have a zero round trip in local time
+// although the true round trip is up to 0.8 ms. Taken as exact, two such exchanges one
+// step apart and 110 ms apart claim 1 ms / 110 ms = 9091 ppm of drift, and with a real
+// drift they soon contradict each other, so exchanges get dropped and the estimate is
+// lost until enough new ones arrive. With the resolution declared, each local stamp
+// counts as uncertain by one step.
+TEST(TimesyncEstimator, SteppedLocalClockWithDeclaredResolution)
+{
+    constexpr int64_t step = 1 * ms;
+    for (const double drift_ppm : {200.0, -200.0}) {
+        SCOPED_TRACE(drift_ppm);
+        const DriftingClock clock{-290 * s + 0.4, drift_ppm};
+        const auto stamp = [](int64_t true_local_ns) { return true_local_ns / step * step; };
+
+        TimesyncEstimator estimator;
+        estimator.set_local_resolution_ns(step);
+        std::mt19937 rng{7};
+        std::uniform_int_distribution<int64_t> interval(90 * ms, 130 * ms);
+        std::uniform_int_distribution<int64_t> round_trip(0, 800'000);
+        int zero_round_trips = 0;
+        int lost = 0;
+        bool was_valid = false;
+        int64_t true_send = 100 * s + 370'000;
+        for (int i = 0; i < 600; ++i, true_send += interval(rng)) {
+            const int64_t true_recv = true_send + round_trip(rng);
+            std::uniform_int_distribution<int64_t> stamped_at(true_send, true_recv);
+            const int64_t true_stamped = stamped_at(rng);
+            const TimesyncEstimator::Exchange e{
+                stamp(true_send),
+                true_stamped + std::llround(clock.offset_at(true_stamped)),
+                stamp(true_recv)};
+            if (e.local_send_ns == e.local_recv_ns) {
+                ++zero_round_trips;
+            }
+            estimator.add(e);
+
+            const auto& est = estimator.estimate();
+            if (was_valid && !est.valid) {
+                ++lost;
+            }
+            was_valid = est.valid;
+            if (!est.valid) {
+                continue;
+            }
+            const double error = static_cast<double>(est.offset_ns) - clock.offset_at(est.local_ns);
+            ASSERT_LE(std::abs(error), static_cast<double>(est.uncertainty_ns))
+                << "exchange " << i << ", offset " << est.offset_ns << ", uncertainty "
+                << est.uncertainty_ns;
+            // Never the spurious drift of one step over one interval.
+            ASSERT_LT(std::abs(est.drift_ppm), 2000.0) << "exchange " << i;
+            // A zero local round trip is still one step of uncertainty.
+            ASSERT_GE(est.uncertainty_ns, step / 2) << "exchange " << i;
+            if (true_send - 100 * s > 20 * s) {
+                EXPECT_NEAR(est.drift_ppm, drift_ppm, 100.0) << "exchange " << i;
+                EXPECT_LE(est.uncertainty_ns, 2 * step) << "exchange " << i;
+            }
+        }
+        EXPECT_GT(zero_round_trips, 300);
+        EXPECT_EQ(lost, 0);
+        EXPECT_TRUE(was_valid);
+    }
+}

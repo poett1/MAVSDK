@@ -31,8 +31,14 @@ public:
     // epoch. elapsed_s(), elapsed_ms() and elapsed_us(), which fill time-since-boot fields
     // such as MAVLink's time_boot_ms, count from the source's first reading here instead,
     // so they start at 0 and do not go negative whatever that epoch is.
-    void set_steady_time_source(SteadyTimeSource source);
+    //
+    // resolution is the step of a coarse or stepped source: its readings may be off from
+    // the true time by up to that much. Values below 1 ns count as 1 ns.
+    void set_steady_time_source(
+        SteadyTimeSource source, std::chrono::nanoseconds resolution = std::chrono::nanoseconds(1));
     bool has_steady_time_source() const;
+    // The resolution installed with the time source, or 1 ns without one.
+    std::chrono::nanoseconds steady_time_resolution() const;
     // Time since boot: since std::chrono::steady_clock's epoch, or since the time source
     // was installed.
     double elapsed_s();
@@ -67,6 +73,7 @@ private:
         SteadyTimeSource read;
         // The first reading, when the source was installed: where elapsed_*() count from.
         std::chrono::nanoseconds origin;
+        std::chrono::nanoseconds resolution;
     };
 
     std::shared_ptr<const InstalledSource> installed_source() const;

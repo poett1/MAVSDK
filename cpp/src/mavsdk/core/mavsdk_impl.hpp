@@ -62,9 +62,12 @@ class MavsdkImpl {
 
 public:
     // steady_time_source replaces std::chrono::steady_clock for the lifetime of the
-    // instance; empty keeps steady_clock.
+    // instance; empty keeps steady_clock. steady_time_resolution is the source's step, see
+    // Time::set_steady_time_source().
     explicit MavsdkImpl(
-        const Mavsdk::Configuration& configuration, SteadyTimeSource steady_time_source = {});
+        const Mavsdk::Configuration& configuration,
+        SteadyTimeSource steady_time_source = {},
+        std::chrono::nanoseconds steady_time_resolution = std::chrono::nanoseconds(1));
     ~MavsdkImpl();
     MavsdkImpl(const MavsdkImpl&) = delete;
     void operator=(const MavsdkImpl&) = delete;

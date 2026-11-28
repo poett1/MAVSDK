@@ -26,12 +26,13 @@ SteadyTimePoint Time::steady_time()
     return steady_clock::now();
 }
 
-void Time::set_steady_time_source(SteadyTimeSource source)
+void Time::set_steady_time_source(SteadyTimeSource source, std::chrono::nanoseconds resolution)
 {
     std::shared_ptr<const InstalledSource> next;
     if (source) {
         const auto origin = source();
-        next = std::make_shared<const InstalledSource>(InstalledSource{std::move(source), origin});
+        next = std::make_shared<const InstalledSource>(InstalledSource{
+            std::move(source), origin, std::max(resolution, std::chrono::nanoseconds(1))});
     }
     std::lock_guard<std::mutex> lock(_steady_time_source_mutex);
     _steady_time_source = std::move(next);
@@ -40,6 +41,14 @@ void Time::set_steady_time_source(SteadyTimeSource source)
 bool Time::has_steady_time_source() const
 {
     return static_cast<bool>(installed_source());
+}
+
+std::chrono::nanoseconds Time::steady_time_resolution() const
+{
+    if (const auto source = installed_source()) {
+        return source->resolution;
+    }
+    return std::chrono::nanoseconds(1);
 }
 
 std::optional<std::chrono::nanoseconds> Time::elapsed_since_installation() const

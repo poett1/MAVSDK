@@ -52,14 +52,16 @@ struct TlogFile {
 template class MAVSDK_TEMPL_INST CallbackList<>;
 
 MavsdkImpl::MavsdkImpl(
-    const Mavsdk::Configuration& configuration, SteadyTimeSource steady_time_source) :
+    const Mavsdk::Configuration& configuration,
+    SteadyTimeSource steady_time_source,
+    std::chrono::nanoseconds steady_time_resolution) :
     timeout_handler(time),
     call_every_handler(time)
 {
     // Install the time source before anything reads the clock: the timer poll and the
     // heartbeat entry below keep time points in it. It stays fixed for the lifetime of the
     // instance, as CallEveryHandler and TimeoutHandler entries keep time points in it.
-    time.set_steady_time_source(std::move(steady_time_source));
+    time.set_steady_time_source(std::move(steady_time_source), steady_time_resolution);
 
     LogInfo("MAVSDK version: {}", mavsdk_version);
 
