@@ -134,6 +134,9 @@ The function must be thread-safe and monotonic. It is called very often, on MAVS
 Its readings may use the whole range of std::chrono::nanoseconds. Deadlines that would lie beyond the end of that range saturate at its end rather than wrapping around: a source reading near the top of the range does not make timeouts and periodic calls fire early or spin, but those due past the end never come.
 
 
+The timeout of the blocking [first_autopilot()](classmavsdk_1_1_mavsdk.md#classmavsdk_1_1_mavsdk_1aa1bcb865693dbd140478e75ce58699b7) is measured on the wall clock, as a cap on how long it blocks; [first_autopilot_async()](classmavsdk_1_1_mavsdk.md#classmavsdk_1_1_mavsdk_1a2b4a83eefa152e4b78fc54166715cd65) follows the time source.
+
+
 Some timing still uses the wall clock, such as the UDP remote expiry, FTP progress and the telemetry server's rate limiting (all on std::chrono::steady_clock), the autopilot time estimate (anchored to std::chrono::system_clock and realigned only at time synchronization samples) and a few plugin-internal timers (e.g. the offboard mode-change grace period).
 
 **Parameters**
@@ -455,6 +458,11 @@ This requires a MAVLink component with component ID 1 sending heartbeats.
 
 
 ::: info
+The timeout is measured on the wall clock (std::chrono::steady_clock), even with a steady time source passed to the constructor. It is a cap on how long this call blocks, which also holds when the thread that delivers callbacks is blocked, e.g. because this is called from a callback. With a time source that can run slower than wall time or pause, discovery may get less of that time than the timeout: use [first_autopilot_async()](classmavsdk_1_1_mavsdk.md#classmavsdk_1_1_mavsdk_1a2b4a83eefa152e4b78fc54166715cd65), whose timeout follows the time source, or a larger timeout.
+:::
+
+
+::: info
 The returned [System](classmavsdk_1_1_system.md) must not outlive this [Mavsdk](classmavsdk_1_1_mavsdk.md) instance. It holds a reference back into it, so using a [System](classmavsdk_1_1_system.md) after its [Mavsdk](classmavsdk_1_1_mavsdk.md) is gone is a use-after-free, and so is merely letting it be destroyed. The same applies to any plugin constructed from it.
 :::
 
@@ -491,7 +499,7 @@ The same lifetime rule as for [first_autopilot()](classmavsdk_1_1_mavsdk.md#clas
 
 **Parameters**
 
-* double **timeout_s** - A timeout in seconds. A timeout of 0 checks once without waiting. A negative timeout will wait forever.
+* double **timeout_s** - A timeout in seconds, measured on the steady time source if one was passed to the constructor. A timeout of 0 checks once without waiting. A negative timeout will wait forever.
 * const [FirstAutopilotCallback](classmavsdk_1_1_mavsdk.md#classmavsdk_1_1_mavsdk_1a20280a8f4561c43c216efb6a82c96afe)& **callback** - Callback to receive the result.
 
 **Returns**

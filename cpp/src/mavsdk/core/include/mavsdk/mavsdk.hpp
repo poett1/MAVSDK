@@ -196,6 +196,14 @@ public:
      *
      * @return A system or nothing if nothing was discovered within the timeout.
      *
+     * @note The timeout is measured on the wall clock (std::chrono::steady_clock), even
+     *       with a steady time source passed to the constructor. It is a cap on how long
+     *       this call blocks, which also holds when the thread that delivers callbacks is
+     *       blocked, e.g. because this is called from a callback. With a time source that
+     *       can run slower than wall time or pause, discovery may get less of that time
+     *       than the timeout: use first_autopilot_async(), whose timeout follows the time
+     *       source, or a larger timeout.
+     *
      * @note The returned System must not outlive this Mavsdk instance. It holds a reference
      *       back into it, so using a System after its Mavsdk is gone is a use-after-free,
      *       and so is merely letting it be destroyed. The same applies to any plugin
@@ -229,7 +237,8 @@ public:
      * @note This requires a MAVLink component with component ID 1 sending
      *       heartbeats.
      *
-     * @param timeout_s A timeout in seconds.
+     * @param timeout_s A timeout in seconds, measured on the steady time source if one was
+     *                  passed to the constructor.
      *                  A timeout of 0 checks once without waiting.
      *                  A negative timeout will wait forever.
      * @param callback Callback to receive the result.
@@ -472,6 +481,9 @@ public:
      * would lie beyond the end of that range saturate at its end rather than wrapping
      * around: a source reading near the top of the range does not make timeouts and
      * periodic calls fire early or spin, but those due past the end never come.
+     *
+     * The timeout of the blocking first_autopilot() is measured on the wall clock, as a
+     * cap on how long it blocks; first_autopilot_async() follows the time source.
      *
      * Some timing still uses the wall clock, such as the UDP remote expiry, FTP progress
      * and the telemetry server's rate limiting (all on std::chrono::steady_clock), the
