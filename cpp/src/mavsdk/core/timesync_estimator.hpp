@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <deque>
+#include <optional>
 
 #include "mavsdk_export.h"
 
@@ -64,6 +65,13 @@ private:
     void interval(double drift_ppm, double& lo, double& hi, size_t first = 0) const;
     double width(double drift_ppm, size_t first = 0) const;
     double best_drift(size_t first = 0) const;
+    // Drift of the line through the oldest and newest zero-round-trip exchanges from index
+    // first on, if there are two.
+    std::optional<double> exact_drift(size_t first) const;
+    // Whether a band of this width fits: every stamp is a whole number of nanoseconds, so
+    // exchanges on an exact line can each be off it by up to ROUNDING_NS.
+    static bool band_fits(double width) { return width >= -2.0 * ROUNDING_NS; }
+    static constexpr double ROUNDING_NS = 1.0;
     // Drops the fewest oldest exchanges that make the rest fit a line again.
     void drop_inconsistent();
     // Drift between inside (fits) and outside where the band closes.

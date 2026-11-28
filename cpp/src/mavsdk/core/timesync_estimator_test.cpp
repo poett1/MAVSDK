@@ -231,6 +231,60 @@ TEST(TimesyncEstimator, ExactFitWithZeroRoundTrip)
     }
 }
 
+// The same with two clocks that run at different rates, e.g. a stepped simulation in which
+// both sides stamp within one step but the remote clock runs 100 ppm fast: the offset grows
+// by exactly 100,000 ns per second, and only a line with exactly that drift fits.
+TEST(TimesyncEstimator, ExactFitWithZeroRoundTripAndNonzeroDrift)
+{
+    TimesyncEstimator estimator;
+    const int64_t offset = -290 * s + 123;
+    const int64_t start = 100 * s;
+    for (int i = 0; i < 10; ++i) {
+        const int64_t local = start + i * s;
+        estimator.add({local, local + offset + i * 100'000, local});
+    }
+    const auto& est = estimator.estimate();
+    ASSERT_TRUE(est.valid);
+    EXPECT_EQ(est.exchanges, 10u);
+    EXPECT_NEAR(est.drift_ppm, 100.0, 1e-6);
+    EXPECT_LE(est.uncertainty_ns, 1);
+
+    // Remote time follows local + offset + 100 ppm of the time since the first exchange.
+    for (int64_t i : {int64_t{0}, int64_t{5}, int64_t{9}, int64_t{20}, int64_t{100}}) {
+        const int64_t local = start + i * s;
+        const int64_t remote = local + offset + i * 100'000;
+        EXPECT_NEAR(
+            static_cast<double>(TimesyncEstimator::to_remote(est, local)),
+            static_cast<double>(remote),
+            1.0);
+        EXPECT_NEAR(
+            static_cast<double>(TimesyncEstimator::to_local(est, remote)),
+            static_cast<double>(local),
+            1.0);
+    }
+}
+
+// Zero-round-trip exchanges whose line falls between whole nanoseconds: each is rounded to
+// the nearest nanosecond, so no line passes through all of them exactly, but they are
+// still consistent and the fit is valid.
+TEST(TimesyncEstimator, ZeroRoundTripWithinRoundingOfALine)
+{
+    TimesyncEstimator estimator;
+    const int64_t offset = 5 * s;
+    const double drift_ppm = 37.3;
+    for (int i = 0; i < 20; ++i) {
+        const int64_t local = 100 * s + i * 123'456'789;
+        const int64_t remote = local + offset +
+                               static_cast<int64_t>(std::llround(
+                                   static_cast<double>(local - 100 * s) * drift_ppm * 1e-6));
+        estimator.add({local, remote, local});
+    }
+    const auto& est = estimator.estimate();
+    ASSERT_TRUE(est.valid);
+    EXPECT_EQ(est.exchanges, 20u);
+    EXPECT_NEAR(est.drift_ppm, drift_ppm, 0.01);
+}
+
 // Zero-round-trip exchanges that do not fit one line are still found inconsistent: after a
 // clock step only the exchanges of the new clock are kept.
 TEST(TimesyncEstimator, ZeroRoundTripClockStepDropsTheOldClock)

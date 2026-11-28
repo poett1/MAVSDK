@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <iterator>
 #include <limits>
 
 namespace mavsdk {
@@ -81,14 +82,43 @@ double TimesyncEstimator::best_drift(size_t first) const
     const double found = (a + b) / 2.0;
     // The search ends near the widest band, not on it. That only matters when the band has
     // no width to spare: exchanges whose request and reply fall within one tick of a clock
-    // both sides share have zero round trip, and only the exact drift passes through all of
-    // them. For a shared clock that drift is zero, so try zero itself before calling the
-    // exchanges inconsistent. It is only taken if it fits, so this never accepts exchanges
-    // that no line fits.
-    if (width(found, first) < 0.0 && width(0.0, first) >= 0.0) {
-        return 0.0;
+    // both sides share (e.g. a stepped simulation) have zero round trip, each pins the
+    // offset to a point, and only the exact drift passes through all of them. Take the line
+    // through the outermost such exchanges and keep it if every exchange fits it within
+    // the nanosecond rounding of the stamps. Exchanges that no line fits stay rejected.
+    if (width(found, first) < 0.0) {
+        const auto exact_fit = exact_drift(first);
+        if (exact_fit && width(*exact_fit, first) > width(found, first) &&
+            band_fits(width(*exact_fit, first))) {
+            return *exact_fit;
+        }
     }
     return found;
+}
+
+std::optional<double> TimesyncEstimator::exact_drift(size_t first) const
+{
+    const auto begin = _exchanges.begin() + static_cast<std::ptrdiff_t>(first);
+    const auto is_exact = [](const Exchange& e) { return e.local_send_ns == e.local_recv_ns; };
+    const auto oldest = std::find_if(begin, _exchanges.end(), is_exact);
+    const auto newest =
+        std::find_if(_exchanges.rbegin(), std::make_reverse_iterator(begin), is_exact);
+    if (oldest == _exchanges.end() || newest.base() - 1 == oldest) {
+        return std::nullopt;
+    }
+    // Both differences are whole nanoseconds and the window is minutes long, so they and
+    // their ratio are exact or correctly rounded in double.
+    const int64_t dt = newest->local_send_ns - oldest->local_send_ns;
+    const int64_t d_offset = (newest->remote_ns - newest->local_send_ns) -
+                             (oldest->remote_ns - oldest->local_send_ns);
+    if (dt <= 0) {
+        return std::nullopt;
+    }
+    const double drift_ppm = static_cast<double>(d_offset) * 1e6 / static_cast<double>(dt);
+    if (std::abs(drift_ppm) > MAX_DRIFT_PPM) {
+        return std::nullopt;
+    }
+    return drift_ppm;
 }
 
 double TimesyncEstimator::feasible_drift_edge(double inside, double outside) const
@@ -119,7 +149,7 @@ void TimesyncEstimator::drop_inconsistent()
     size_t fails = 0;
     while (fits - fails > 1) {
         const size_t mid = fails + (fits - fails) / 2;
-        if (width(best_drift(mid), mid) >= 0.0) {
+        if (band_fits(width(best_drift(mid), mid))) {
             fits = mid;
         } else {
             fails = mid;
@@ -144,7 +174,7 @@ void TimesyncEstimator::update()
     double lo = 0.0;
     double hi = 0.0;
     interval(drift_ppm, lo, hi);
-    if (hi < lo) {
+    if (!band_fits(hi - lo)) {
         // No line fits: a clock stepped. The newest exchange is the one to trust.
         drop_inconsistent();
         drift_ppm = _exchanges.size() > 1 ? best_drift() : 0.0;
@@ -173,7 +203,9 @@ void TimesyncEstimator::update()
 
     // The estimate is the centre of the interval at the chosen drift.
     const double centre = (lo + hi) / 2.0;
-    double reach = (hi - lo) / 2.0;
+    // A band that closed within the rounding of the stamps has negative width; the
+    // exchanges are then that far off the centre.
+    double reach = std::abs(hi - lo) / 2.0;
     if (_exchanges.size() > 1) {
         double lo_min, hi_ignored, lo_ignored, hi_max;
         interval(drift_min, lo_min, hi_ignored);
