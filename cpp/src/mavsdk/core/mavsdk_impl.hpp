@@ -25,6 +25,7 @@
 #include "handle.hpp"
 #include "heartbeat_watchdog.hpp"
 #include "mavsdk.hpp"
+#include "mavsdk_time.hpp"
 #include "mavlink_include.hpp"
 #include "mavlink_message_handler.hpp"
 #include "locked_queue.hpp"
@@ -326,6 +327,12 @@ private:
     // _server_components_mutex and _heartbeat_mutex only individually while
     // holding it, so it cannot participate in a lock-order cycle.
     std::mutex _configuration_update_mutex;
+
+    // The steady time source passed to the constructor. Set once there, then only read.
+    SteadyTimeSource _steady_time_source{};
+    // Whether set_configuration() already warned about a differing time source. Guarded by
+    // _configuration_update_mutex.
+    bool _warned_about_steady_time_source{false};
 
     // Leaf mutex guarding only _configuration. It is never held while acquiring
     // another mutex, so it cannot participate in a lock-order inversion with

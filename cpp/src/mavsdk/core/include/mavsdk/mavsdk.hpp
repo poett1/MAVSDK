@@ -421,11 +421,20 @@ public:
          * real time or pauses. The function must be thread-safe and monotonic.
          * An empty function (the default) uses std::chrono::steady_clock.
          *
-         * A few wall-clock watchdogs (UDP remote expiry, FTP progress, the telemetry
-         * server's rate limiting) still use std::chrono::steady_clock.
+         * The function is called very often, on MAVSDK's internal threads and on
+         * API threads, sometimes while internal locks are held. It must be fast,
+         * must not block and must not call into MAVSDK. A clock that jumps
+         * backwards (e.g. a simulation reset) needs a new Mavsdk instance.
          *
-         * Set it before the instance is used: switching sources on a running instance
-         * leaves pending timeouts scheduled in the previous clock's time base.
+         * Some timing still uses the wall clock, such as the UDP remote expiry,
+         * FTP progress and the telemetry server's rate limiting (all on
+         * std::chrono::steady_clock), the autopilot time estimate (anchored to
+         * std::chrono::system_clock and realigned only at time synchronization
+         * samples) and a few plugin-internal timers (e.g. the offboard
+         * mode-change grace period).
+         *
+         * Only takes effect when the Configuration is passed to the Mavsdk
+         * constructor; set_configuration() keeps the existing source.
          *
          * @param source Function returning the current time since an arbitrary epoch.
          */

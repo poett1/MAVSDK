@@ -55,6 +55,12 @@ MavsdkImpl::MavsdkImpl(const Mavsdk::Configuration& configuration) :
     timeout_handler(time),
     call_every_handler(time)
 {
+    // Install the time source before anything reads the clock: the timer poll and the
+    // heartbeat entry below keep time points in it. It stays fixed for the lifetime of the
+    // instance (see set_configuration_locked()).
+    _steady_time_source = configuration.get_steady_time_source();
+    time.set_steady_time_source(_steady_time_source);
+
     LogInfo("MAVSDK version: {}", mavsdk_version);
 
     if (const char* env_p = std::getenv("MAVSDK_CALLBACK_DEBUGGING")) {
@@ -1483,6 +1489,22 @@ void MavsdkImpl::set_configuration_locked(Mavsdk::Configuration new_configuratio
 {
     // Requires _configuration_update_mutex. Take _server_components_mutex only
     // for the default-component update below; do not hold it across later work.
+
+    // The steady time source is fixed at construction: CallEveryHandler and TimeoutHandler
+    // entries keep time points in the clock that was active when they were added, so
+    // switching clocks would stall them or make them catch up in a flood. Keep the
+    // installed source, also in the stored configuration, so that the get-modify-set
+    // paths (update_configuration()) carry it along and do not trip the warning.
+    if (static_cast<bool>(new_configuration.get_steady_time_source()) !=
+            static_cast<bool>(_steady_time_source) &&
+        !_warned_about_steady_time_source) {
+        _warned_about_steady_time_source = true;
+        LogWarn(
+            "Ignoring the steady time source in set_configuration(): the time source is fixed "
+            "when Mavsdk is constructed");
+    }
+    new_configuration.set_steady_time_source(_steady_time_source);
+
     {
         std::lock_guard server_components_lock(_server_components_mutex);
         // We just point the default to the newly created component. This means
@@ -1497,8 +1519,6 @@ void MavsdkImpl::set_configuration_locked(Mavsdk::Configuration new_configuratio
         std::lock_guard configuration_lock(_configuration_mutex);
         _configuration = new_configuration;
     }
-    // Everything that reads time.steady_time() follows the configured clock from here on.
-    time.set_steady_time_source(new_configuration.get_steady_time_source());
     // We cache these values as atomic to avoid having to lock any mutex for them.
     _our_system_id = new_configuration.get_system_id();
     _our_component_id = new_configuration.get_component_id();
