@@ -454,6 +454,12 @@ public:
      * by System::timesync_status(), System::local_to_autopilot_time_ns() and
      * System::autopilot_to_local_time_ns() are then in this time base as well.
      *
+     * Time-since-boot fields that MAVSDK fills in (such as `time_boot_ms` in the messages
+     * it sends) count from the first reading of `steady_time_source`, taken here, so they
+     * start at 0 whatever the source's epoch is. A forward step of the source that skips
+     * several intervals of a periodic message (such as the heartbeat) sends it once, not
+     * once per skipped interval.
+     *
      * The time source can only be set here, at construction, and stays fixed for the
      * lifetime of the instance. A clock that jumps backwards (e.g. a simulation reset)
      * needs a new Mavsdk instance.

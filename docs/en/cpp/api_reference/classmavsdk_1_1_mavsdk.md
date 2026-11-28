@@ -122,6 +122,9 @@ Constructor with configuration and a local time base other than std::chrono::ste
 Timeouts, periodic calls and time synchronization then use `steady_time_source` instead of std::chrono::steady_clock, for example the clock of a simulation that runs faster or slower than real time or pauses. The local times used and returned by [System::timesync_status()](classmavsdk_1_1_system.md#classmavsdk_1_1_system_1ab4e145da12fc6ccd9ea3e2c55eee1192), [System::local_to_autopilot_time_ns()](classmavsdk_1_1_system.md#classmavsdk_1_1_system_1a0320da2be3f36717d508bfded042ea86) and [System::autopilot_to_local_time_ns()](classmavsdk_1_1_system.md#classmavsdk_1_1_system_1a676648e708ddea2ed8c9e7dfe25ab976) are then in this time base as well.
 
 
+Time-since-boot fields that MAVSDK fills in (such as `time_boot_ms` in the messages it sends) count from the first reading of `steady_time_source`, taken here, so they start at 0 whatever the source's epoch is. A forward step of the source that skips several intervals of a periodic message (such as the heartbeat) sends it once, not once per skipped interval.
+
+
 The time source can only be set here, at construction, and stays fixed for the lifetime of the instance. A clock that jumps backwards (e.g. a simulation reset) needs a new [Mavsdk](classmavsdk_1_1_mavsdk.md) instance.
 
 

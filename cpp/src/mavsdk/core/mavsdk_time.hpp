@@ -1,9 +1,11 @@
 #pragma once
 
 #include <chrono>
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include "mavsdk_export.h"
 
 namespace mavsdk {
@@ -24,15 +26,24 @@ public:
     virtual SystemTimePoint system_time();
     // Replaces std::chrono::steady_clock as the source of steady_time(), and so of
     // everything built on it. An empty function restores steady_clock.
-    // Time::elapsed_ms()/elapsed_us() still read std::chrono::steady_clock.
+    //
+    // steady_time() then returns the source's readings as they are, in the source's own
+    // epoch. elapsed_s(), elapsed_ms() and elapsed_us(), which fill time-since-boot fields
+    // such as MAVLink's time_boot_ms, count from the source's first reading here instead,
+    // so they start at 0 and do not go negative whatever that epoch is.
     void set_steady_time_source(SteadyTimeSource source);
     bool has_steady_time_source() const;
+    // Time since boot: since std::chrono::steady_clock's epoch, or since the time source
+    // was installed.
     double elapsed_s();
     double elapsed_since_s(const SteadyTimePoint& since);
     uint64_t elapsed_ms() const;
     uint64_t elapsed_us() const;
     SteadyTimePoint steady_time_in_future(double duration_s);
     static void shift_steady_time_by(SteadyTimePoint& time, double offset_s);
+    // elapsed_s() as a uint32_t millisecond count such as MAVLink's time_boot_ms: wraps
+    // around after 2^32 ms (about 49.7 days) and is 0 for negative or non-finite input.
+    static uint32_t to_time_boot_ms(double elapsed_s);
 
     virtual void sleep_for(std::chrono::hours h);
     virtual void sleep_for(std::chrono::minutes m);
@@ -42,10 +53,20 @@ public:
     virtual void sleep_for(std::chrono::nanoseconds ns);
 
 private:
+    struct InstalledSource {
+        SteadyTimeSource read;
+        // The first reading, when the source was installed: where elapsed_*() count from.
+        std::chrono::nanoseconds origin;
+    };
+
+    std::shared_ptr<const InstalledSource> installed_source() const;
+    // Time since the source was installed, or nothing without a source.
+    std::optional<std::chrono::nanoseconds> elapsed_since_installation() const;
+
     // Read on every steady_time() call from several threads. The pointer is copied under
     // the mutex and the function is called outside it.
     mutable std::mutex _steady_time_source_mutex{};
-    std::shared_ptr<const SteadyTimeSource> _steady_time_source{};
+    std::shared_ptr<const InstalledSource> _steady_time_source{};
 };
 
 class MAVSDK_TEST_EXPORT FakeTime : public Time {

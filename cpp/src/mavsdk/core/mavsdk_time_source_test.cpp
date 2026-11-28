@@ -9,6 +9,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <deque>
+#include <limits>
 #include <mutex>
 #include <optional>
 #include <thread>
@@ -211,6 +212,57 @@ TEST(TimeSource, CallEveryCoalescesMissedIntervals)
     now_ns += 2'000'000;
     handler.run_once();
     EXPECT_EQ(calls, 4);
+}
+
+TEST(TimeSource, ElapsedCountsFromInstallation)
+{
+    for (const int64_t start_ns : {int64_t{-1'000'000'000}, int64_t{1'700'000'000'000'000'000}}) {
+        std::atomic<int64_t> now_ns{start_ns};
+        Time time;
+        time.set_steady_time_source(
+            [&now_ns]() { return std::chrono::nanoseconds(now_ns.load()); });
+
+        EXPECT_EQ(time.elapsed_s(), 0.0);
+        EXPECT_EQ(time.elapsed_ms(), 0u);
+        EXPECT_EQ(time.elapsed_us(), 0u);
+
+        now_ns += 1'250'500'000;
+        EXPECT_DOUBLE_EQ(time.elapsed_s(), 1.2505);
+        EXPECT_EQ(time.elapsed_ms(), 1250u);
+        EXPECT_EQ(time.elapsed_us(), 1'250'500u);
+
+        // steady_time() keeps the source's own epoch.
+        EXPECT_EQ(time.steady_time().time_since_epoch(), std::chrono::nanoseconds(now_ns.load()));
+    }
+}
+
+TEST(TimeSource, ElapsedWithoutASourceIsSinceTheSteadyClockEpoch)
+{
+    Time time;
+    const auto before = std::chrono::steady_clock::now().time_since_epoch();
+    const double elapsed_s = time.elapsed_s();
+    const uint64_t elapsed_us = time.elapsed_us();
+    const auto after = std::chrono::steady_clock::now().time_since_epoch();
+    EXPECT_GE(elapsed_s, std::chrono::duration<double>(before).count());
+    EXPECT_LE(elapsed_s, std::chrono::duration<double>(after).count());
+    EXPECT_GE(elapsed_us, static_cast<uint64_t>(before / 1us));
+    EXPECT_LE(elapsed_us, static_cast<uint64_t>(after / 1us));
+}
+
+TEST(TimeSource, TimeBootMsIsDefinedForAnyElapsedTime)
+{
+    EXPECT_EQ(Time::to_time_boot_ms(0.0), 0u);
+    EXPECT_EQ(Time::to_time_boot_ms(1.5), 1500u);
+    EXPECT_EQ(Time::to_time_boot_ms(0.0015), 1u);
+    EXPECT_EQ(Time::to_time_boot_ms(-1.0), 0u);
+    EXPECT_EQ(Time::to_time_boot_ms(std::numeric_limits<double>::quiet_NaN()), 0u);
+    EXPECT_EQ(Time::to_time_boot_ms(-std::numeric_limits<double>::infinity()), 0u);
+    EXPECT_EQ(Time::to_time_boot_ms(std::numeric_limits<double>::infinity()), 0u);
+    // Wraps around after 2^32 ms, about 49.7 days, as a uint32_t millisecond counter does.
+    EXPECT_EQ(Time::to_time_boot_ms(4'294'968.0), 704u);
+    // A steady clock reading around 1.7e9 s, which overflows a direct cast.
+    EXPECT_EQ(
+        Time::to_time_boot_ms(1.7e9), static_cast<uint32_t>(1'700'000'000'000ULL % (1ULL << 32)));
 }
 
 namespace {

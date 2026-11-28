@@ -1,4 +1,5 @@
 #include "mavsdk_time.hpp"
+#include <algorithm>
 #include <cstdint>
 #include <limits>
 #include <cmath>
@@ -11,24 +12,26 @@ namespace mavsdk {
 using std::chrono::steady_clock;
 using std::chrono::system_clock;
 
+std::shared_ptr<const Time::InstalledSource> Time::installed_source() const
+{
+    std::lock_guard<std::mutex> lock(_steady_time_source_mutex);
+    return _steady_time_source;
+}
+
 SteadyTimePoint Time::steady_time()
 {
-    std::shared_ptr<const SteadyTimeSource> source;
-    {
-        std::lock_guard<std::mutex> lock(_steady_time_source_mutex);
-        source = _steady_time_source;
-    }
-    if (source) {
-        return SteadyTimePoint(std::chrono::duration_cast<steady_clock::duration>((*source)()));
+    if (const auto source = installed_source()) {
+        return SteadyTimePoint(std::chrono::duration_cast<steady_clock::duration>(source->read()));
     }
     return steady_clock::now();
 }
 
 void Time::set_steady_time_source(SteadyTimeSource source)
 {
-    std::shared_ptr<const SteadyTimeSource> next;
+    std::shared_ptr<const InstalledSource> next;
     if (source) {
-        next = std::make_shared<const SteadyTimeSource>(std::move(source));
+        const auto origin = source();
+        next = std::make_shared<const InstalledSource>(InstalledSource{std::move(source), origin});
     }
     std::lock_guard<std::mutex> lock(_steady_time_source_mutex);
     _steady_time_source = std::move(next);
@@ -36,8 +39,17 @@ void Time::set_steady_time_source(SteadyTimeSource source)
 
 bool Time::has_steady_time_source() const
 {
-    std::lock_guard<std::mutex> lock(_steady_time_source_mutex);
-    return static_cast<bool>(_steady_time_source);
+    return static_cast<bool>(installed_source());
+}
+
+std::optional<std::chrono::nanoseconds> Time::elapsed_since_installation() const
+{
+    const auto source = installed_source();
+    if (!source) {
+        return std::nullopt;
+    }
+    // A monotonic source never reads less than its first reading; clamp in case one does.
+    return std::max(source->read() - source->origin, std::chrono::nanoseconds(0));
 }
 
 SystemTimePoint Time::system_time()
@@ -47,6 +59,10 @@ SystemTimePoint Time::system_time()
 
 double Time::elapsed_s()
 {
+    if (const auto elapsed = elapsed_since_installation()) {
+        return std::chrono::duration<double>(*elapsed).count();
+    }
+
     auto now = steady_time().time_since_epoch();
 
     return static_cast<double>((now.count()) * steady_clock::period::num) /
@@ -55,12 +71,18 @@ double Time::elapsed_s()
 
 uint64_t Time::elapsed_ms() const
 {
+    if (const auto elapsed = elapsed_since_installation()) {
+        return static_cast<uint64_t>(*elapsed / std::chrono::milliseconds(1));
+    }
     return static_cast<uint64_t>(
         steady_clock::now().time_since_epoch() / std::chrono::milliseconds(1));
 }
 
 uint64_t Time::elapsed_us() const
 {
+    if (const auto elapsed = elapsed_since_installation()) {
+        return static_cast<uint64_t>(*elapsed / std::chrono::microseconds(1));
+    }
     return static_cast<uint64_t>(
         steady_clock::now().time_since_epoch() / std::chrono::microseconds(1));
 }
@@ -84,6 +106,16 @@ SteadyTimePoint Time::steady_time_in_future(double duration_s)
 void Time::shift_steady_time_by(SteadyTimePoint& time, double offset_s)
 {
     time += std::chrono::milliseconds(std::llround(offset_s * 1e3));
+}
+
+uint32_t Time::to_time_boot_ms(double elapsed_s)
+{
+    const double ms = elapsed_s * 1e3;
+    if (!std::isfinite(ms) || ms <= 0.0) {
+        return 0;
+    }
+    // In [0, 2^32), so the conversion is defined.
+    return static_cast<uint32_t>(std::fmod(ms, 4294967296.0));
 }
 
 void Time::sleep_for(std::chrono::hours h)
