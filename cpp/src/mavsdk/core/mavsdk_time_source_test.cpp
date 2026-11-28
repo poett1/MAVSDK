@@ -1,3 +1,4 @@
+#include "mavsdk.hpp"
 #include "mavsdk_time.hpp"
 #include "timeout_handler.hpp"
 
@@ -67,4 +68,31 @@ TEST(TimeSource, TimeoutsFollowTheSource)
     now_ns += 600'000'000;
     handler.run_once();
     EXPECT_TRUE(fired);
+}
+
+TEST(TimeSource, ConfigurationCarriesTheSource)
+{
+    Mavsdk::Configuration configuration{ComponentType::CompanionComputer};
+    EXPECT_FALSE(configuration.get_steady_time_source());
+
+    configuration.set_steady_time_source([]() { return 7s; });
+    const auto source = configuration.get_steady_time_source();
+    ASSERT_TRUE(source);
+    EXPECT_EQ(source(), 7s);
+}
+
+TEST(TimeSource, MavsdkAcceptsAConfigurationWithASource)
+{
+    std::atomic<int64_t> now_ns{1'000'000'000};
+    Mavsdk::Configuration configuration{ComponentType::CompanionComputer};
+    configuration.set_steady_time_source(
+        [&now_ns]() { return std::chrono::nanoseconds(now_ns.load()); });
+
+    // Mavsdk has no public configuration getter: this proves an instance runs with a
+    // source, survives the source jumping ahead, and accepts switching back to steady_clock.
+    Mavsdk mavsdk{configuration};
+    now_ns += 10'000'000'000;
+    std::this_thread::sleep_for(20ms);
+    mavsdk.set_configuration(Mavsdk::Configuration{ComponentType::CompanionComputer});
+    std::this_thread::sleep_for(20ms);
 }

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <chrono>
 #include <string>
 #include <memory>
 #include <optional>
@@ -412,6 +413,23 @@ public:
          */
         void set_compatibility_mode(CompatibilityMode mode);
 
+        /**
+         * @brief Replace std::chrono::steady_clock as MAVSDK's local time base.
+         *
+         * Timeouts, periodic calls and time synchronization then use this clock,
+         * for example the clock of a simulation that runs faster or slower than
+         * real time or pauses. The function must be thread-safe and monotonic.
+         * An empty function (the default) uses std::chrono::steady_clock.
+         *
+         * @param source Function returning the current time since an arbitrary epoch.
+         */
+        void set_steady_time_source(std::function<std::chrono::nanoseconds()> source);
+
+        /**
+         * @brief Get the configured steady time source (empty if steady_clock is used).
+         */
+        std::function<std::chrono::nanoseconds()> get_steady_time_source() const;
+
     private:
         uint32_t _system_id;
         uint8_t _component_id;
@@ -421,6 +439,7 @@ public:
         MavType _mav_type;
         Autopilot _autopilot{Autopilot::Unknown};
         CompatibilityMode _compatibility_mode{CompatibilityMode::Auto};
+        std::function<std::chrono::nanoseconds()> _steady_time_source{};
 
         static ComponentType component_type_for_component_id(uint8_t component_id);
     };

@@ -289,6 +289,17 @@ void Mavsdk::Configuration::set_compatibility_mode(CompatibilityMode mode)
     _compatibility_mode = mode;
 }
 
+void Mavsdk::Configuration::set_steady_time_source(
+    std::function<std::chrono::nanoseconds()> source)
+{
+    _steady_time_source = std::move(source);
+}
+
+std::function<std::chrono::nanoseconds()> Mavsdk::Configuration::get_steady_time_source() const
+{
+    return _steady_time_source;
+}
+
 void Mavsdk::intercept_incoming_messages_async(std::function<bool(mavlink_message_t&)> callback)
 {
     _impl->intercept_incoming_messages_async(callback);

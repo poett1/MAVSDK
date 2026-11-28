@@ -1497,6 +1497,8 @@ void MavsdkImpl::set_configuration_locked(Mavsdk::Configuration new_configuratio
         std::lock_guard configuration_lock(_configuration_mutex);
         _configuration = new_configuration;
     }
+    // Everything that reads time.steady_time() follows the configured clock from here on.
+    time.set_steady_time_source(new_configuration.get_steady_time_source());
     // We cache these values as atomic to avoid having to lock any mutex for them.
     _our_system_id = new_configuration.get_system_id();
     _our_component_id = new_configuration.get_component_id();
@@ -1674,7 +1676,9 @@ void MavsdkImpl::schedule_timers_poll()
         }
     }
 
-    auto wait = MAX_TIMERS_POLL_WAIT;
+    const auto max_wait = time.has_steady_time_source() ? MAX_TIMERS_POLL_WAIT_TIME_SOURCE :
+                                                          MAX_TIMERS_POLL_WAIT;
+    auto wait = max_wait;
     if (next) {
         const auto now = time.steady_time();
         if (*next <= now) {
@@ -1684,7 +1688,7 @@ void MavsdkImpl::schedule_timers_poll()
             // is strictly in the past, so waking exactly on it would just re-arm at zero.
             const auto until = std::chrono::duration_cast<std::chrono::milliseconds>(*next - now) +
                                std::chrono::milliseconds(1);
-            wait = std::min(until, MAX_TIMERS_POLL_WAIT);
+            wait = std::min(until, max_wait);
         }
     }
 
