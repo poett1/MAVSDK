@@ -2,6 +2,8 @@
 
 #include <utility>
 #include <algorithm>
+#include <chrono>
+#include <cmath>
 
 namespace mavsdk {
 
@@ -11,12 +13,8 @@ CallEveryHandler::Cookie CallEveryHandler::add(std::function<void()> callback, d
 {
     auto new_entry = Entry{};
     new_entry.callback = std::move(callback);
-    auto before = _time.steady_time();
-    // Make sure it gets run straightaway. The epsilon seemed not enough, so
-    // we use the arbitrary value of 1 ms.
-    _time.shift_steady_time_by(before, -interval_s - 0.001);
-    new_entry.last_time = before;
     new_entry.interval_s = interval_s;
+    make_due_now(new_entry);
 
     Cookie cookie;
     {
@@ -26,8 +24,7 @@ CallEveryHandler::Cookie CallEveryHandler::add(std::function<void()> callback, d
         cookie = new_entry.cookie;
     }
 
-    // last_time was deliberately shifted into the past above, so this entry is due right
-    // away and the owner's timer needs to fire now rather than at its current deadline.
+    // The owner's timer needs to wake for the new entry's immediate call.
     if (_wakeup_callback) {
         _wakeup_callback();
     }
@@ -70,6 +67,7 @@ void CallEveryHandler::reset(Cookie cookie)
     });
     if (it != _entries.end()) {
         it->last_time = _time.steady_time();
+        it->immediate = false;
     }
 }
 
@@ -83,14 +81,22 @@ void CallEveryHandler::call_soon(Cookie cookie)
         if (it == _entries.end()) {
             return;
         }
-        // Same shift as add() uses to make a new entry run straightaway.
-        it->last_time = _time.steady_time();
-        _time.shift_steady_time_by(it->last_time, -it->interval_s - 0.001);
+        make_due_now(*it);
     }
 
     if (_wakeup_callback) {
         _wakeup_callback();
     }
+}
+
+void CallEveryHandler::make_due_now(Entry& entry)
+{
+    const auto now = _time.steady_time();
+    entry.last_time = now;
+    // Preserve the phase established by the usual immediate call. At the bottom of an
+    // injected clock's range, backdating can saturate before it makes the entry due.
+    _time.shift_steady_time_by(entry.last_time, -entry.interval_s - 0.001);
+    entry.immediate = _time.has_steady_time_source() && due_time(entry) >= now;
 }
 
 std::optional<SteadyTimePoint> CallEveryHandler::next_deadline()
@@ -103,13 +109,29 @@ std::optional<SteadyTimePoint> CallEveryHandler::earliest_with_lock() const
 {
     std::optional<SteadyTimePoint> earliest;
     for (const auto& entry : _entries) {
-        auto due = entry.last_time;
-        _time.shift_steady_time_by(due, entry.interval_s);
+        const auto due = entry.immediate ? SteadyTimePoint::min() : due_time(entry);
         if (!earliest || due < *earliest) {
             earliest = due;
         }
     }
     return earliest;
+}
+
+SteadyTimePoint::duration CallEveryHandler::interval_duration(const Entry& entry)
+{
+    return Time::rounded_duration(entry.interval_s, SteadyTimePoint::duration(1));
+}
+
+SteadyTimePoint CallEveryHandler::due_time(const Entry& entry) const
+{
+    // At the steady clock's precision, like the elapsed time run_once() compares with the
+    // interval: rounding to whole milliseconds would report a 100.4 ms interval due after
+    // 100 ms, and a timer armed for that would wake up to nothing.
+    //
+    // Saturating: with a time source reading near the top of the range, a plain sum would
+    // wrap around into the past, and the owner's timer would spin on a deadline that
+    // run_once() never finds due.
+    return Time::saturating_add(entry.last_time, interval_duration(entry));
 }
 
 void CallEveryHandler::set_wakeup_callback(std::function<void()> callback)
@@ -160,14 +182,47 @@ void CallEveryHandler::run_once()
 {
     std::unique_lock<std::mutex> lock(_mutex);
 
-    for (auto& entry : _entries) {
-        if (_time.elapsed_since_s(entry.last_time) > double(entry.interval_s)) {
-            // Update the timestamp before potentially executing
-            _time.shift_steady_time_by(entry.last_time, double(entry.interval_s));
+    // With a time source, an entry is due once the deadline that next_deadline() reports is
+    // strictly past, and running it moves it on by exactly the interval that deadline is
+    // computed from, so it keeps its phase however the interval falls between whole
+    // milliseconds.
+    //
+    // A source may also step forward by many intervals at once (e.g. a simulation that was
+    // paused in the debugger or skips ahead). Replaying every missed interval would only
+    // send a burst of messages stamped with the current time, so an entry that is still
+    // more than one interval behind after that runs once and is next due one interval
+    // after now.
+    //
+    // Without a source the entry is due once more than the interval has passed (so at the
+    // latest once the reported deadline is strictly past), running it moves it on by the
+    // interval rounded to whole milliseconds, and a late poll catches up one interval per
+    // run, all as they always have.
+    const bool time_source = _time.has_steady_time_source();
 
-            if (entry.callback) {
-                _due.push_back(entry.cookie);
+    for (auto& entry : _entries) {
+        const auto now = _time.steady_time();
+        bool due = false;
+        if (time_source) {
+            const auto deadline = due_time(entry);
+            if (entry.immediate || now > deadline) {
+                due = true;
+                entry.last_time = entry.immediate ? now : deadline;
+                entry.immediate = false;
+                if (now > due_time(entry)) {
+                    entry.last_time = now;
+                }
             }
+        } else {
+            const double elapsed_s = std::chrono::duration<double>(now - entry.last_time).count();
+            if (elapsed_s > double(entry.interval_s)) {
+                due = true;
+                // Update the timestamp before potentially executing
+                _time.shift_steady_time_by(entry.last_time, double(entry.interval_s));
+            }
+        }
+
+        if (due && entry.callback) {
+            _due.push_back(entry.cookie);
         }
     }
 

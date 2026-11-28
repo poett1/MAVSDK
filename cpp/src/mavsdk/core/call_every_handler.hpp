@@ -79,7 +79,16 @@ private:
         SteadyTimePoint last_time{};
         double interval_s{0.0};
         Cookie cookie{};
+        bool immediate{false};
     };
+
+    void make_due_now(Entry& entry);
+
+    // The entry's interval at the steady clock's precision.
+    [[nodiscard]] static SteadyTimePoint::duration interval_duration(const Entry& entry);
+    // When the entry is next due, last_time plus interval_duration(): run_once() runs it
+    // once this is strictly past.
+    [[nodiscard]] SteadyTimePoint due_time(const Entry& entry) const;
 
     std::mutex _mutex{};
     std::list<Entry> _entries{};

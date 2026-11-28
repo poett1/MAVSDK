@@ -25,6 +25,7 @@
 #include "handle.hpp"
 #include "heartbeat_watchdog.hpp"
 #include "mavsdk.hpp"
+#include "mavsdk_time.hpp"
 #include "mavlink_include.hpp"
 #include "mavlink_message_handler.hpp"
 #include "locked_queue.hpp"
@@ -60,7 +61,13 @@ class MavsdkImpl {
         _io_context.get_executor()};
 
 public:
-    MavsdkImpl(const Mavsdk::Configuration& configuration);
+    // steady_time_source replaces std::chrono::steady_clock for the lifetime of the
+    // instance; empty keeps steady_clock. steady_time_resolution is the source's step, see
+    // Time::set_steady_time_source().
+    explicit MavsdkImpl(
+        const Mavsdk::Configuration& configuration,
+        SteadyTimeSource steady_time_source = {},
+        std::chrono::nanoseconds steady_time_resolution = std::chrono::nanoseconds(1));
     ~MavsdkImpl();
     MavsdkImpl(const MavsdkImpl&) = delete;
     void operator=(const MavsdkImpl&) = delete;
@@ -453,6 +460,10 @@ private:
     // Longest _timers_poll_timer ever waits, even with nothing scheduled. Bounds how late a
     // deadline change we somehow did not get woken for can make a timer fire.
     static constexpr std::chrono::milliseconds MAX_TIMERS_POLL_WAIT{100};
+    // With an injected time source the timer deadlines are not in wall time: a source
+    // running faster than real time reaches them sooner than the computed wait. Polling
+    // at least this often keeps timers within a few milliseconds of their deadline.
+    static constexpr std::chrono::milliseconds MAX_TIMERS_POLL_WAIT_TIME_SOURCE{5};
 
     std::unique_ptr<std::thread> _io_thread{};
     // The io thread's own id, recorded by the thread itself when it starts. Asserts use

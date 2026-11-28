@@ -98,6 +98,14 @@ TEST(TimesyncSchedule, FastWithJitterAfterStart)
     EXPECT_GT(highest, TimesyncSchedule::FAST_INTERVAL_S + TimesyncSchedule::JITTER_S - 0.002);
 }
 
+TEST(TimesyncSchedule, LeavesFastPhaseAfterAJumpAcrossTheSignedRange)
+{
+    TimesyncSchedule schedule(1);
+    schedule.restart(-5'000'000'000'000'000'000);
+    EXPECT_GE(schedule.next_interval_s(5'000'000'000'000'000'000, {}), 1.0);
+    EXPECT_FALSE(schedule.fast());
+}
+
 TEST(TimesyncSchedule, StaysFastForTheMinimumEvenWhenGood)
 {
     TimesyncSchedule schedule(1);
@@ -142,8 +150,10 @@ TEST(TimesyncSchedule, RestartGoesFastAgain)
 
 // The reason for the jitter: evenly spaced requests stay at one loop phase, so for some
 // phases the estimate is still 5-7 ms off after 5 and 10 s. With the schedule's delays the
-// worst phase is within 2 ms after 5 s and within 1 ms after 10 s (0.35-1.7 ms and
-// 0.24-0.69 ms over ten seeds, matching replays of ArduPlane recordings).
+// worst phase is within 2.5 ms after 5 s and within 1 ms after 10 s (0.33-2.04 ms and
+// 0.24-1.01 ms over ten seeds; 0.35-1.7 ms and 0.24-0.69 ms, matching replays of
+// ArduPlane recordings, when the lower bound of each exchange was taken at its send time,
+// which was too tight by the drift times the round trip).
 TEST(TimesyncSchedule, RandomDelayFindsTheLoopPhaseWithinSeconds)
 {
     const auto even = [] { return 100 * ms; };
@@ -156,7 +166,7 @@ TEST(TimesyncSchedule, RandomDelayFindsTheLoopPhaseWithinSeconds)
         const int64_t jittered_worst = worst_error_after(duration, [&] {
             return static_cast<int64_t>(std::llround(schedule.next_interval_s(0, {}) * 1e9));
         });
-        EXPECT_LT(jittered_worst, duration == 5 * s ? 2 * ms : 1 * ms)
+        EXPECT_LT(jittered_worst, duration == 5 * s ? 2'500'000 : 1 * ms)
             << "after " << duration / s << " s";
     }
 }

@@ -10,6 +10,11 @@ This class represents a system, made up of one or more components (e.g. autopilo
 [System](classmavsdk_1_1_system.md) objects are used to interact with UAVs (including their components) and standalone cameras. They are not created directly by application code, but are returned by the [Mavsdk](classmavsdk_1_1_mavsdk.md) class. 
 
 
+## Data Structures
+
+
+struct [TimesyncStatus](structmavsdk_1_1_system_1_1_timesync_status.md)
+
 ## Public Types
 
 
@@ -44,6 +49,9 @@ void | [unsubscribe_component_discovered](#classmavsdk_1_1_system_1a5d62d308534b
 [ComponentDiscoveredIdHandle](classmavsdk_1_1_system.md#classmavsdk_1_1_system_1abd573ae09348f33e7cd3a006fc26a708) | [subscribe_component_discovered_id](#classmavsdk_1_1_system_1a1905176f3a6633a8a9fe655f2dcd2d23) (const [ComponentDiscoveredIdCallback](classmavsdk_1_1_system.md#classmavsdk_1_1_system_1a914c50b413b5bd61d334631096e614ca) & callback) | Subscribe to be called when a component is discovered.
 void | [unsubscribe_component_discovered_id](#classmavsdk_1_1_system_1a37bca637341bba8b07e8f95c97d122db) ([ComponentDiscoveredIdHandle](classmavsdk_1_1_system.md#classmavsdk_1_1_system_1abd573ae09348f33e7cd3a006fc26a708) handle) | Unsubscribe from subscribe_component_discovered_id.
 void | [enable_timesync](#classmavsdk_1_1_system_1a7c7177fb0789aefbfb375f4bb12ce824) () | Enable time synchronization using the TIMESYNC messages.
+[TimesyncStatus](structmavsdk_1_1_system_1_1_timesync_status.md) | [timesync_status](#classmavsdk_1_1_system_1ab4e145da12fc6ccd9ea3e2c55eee1192) () const | Get the state of the TIMESYNC estimate.
+std::optional< int64_t > | [local_to_autopilot_time_ns](#classmavsdk_1_1_system_1a0320da2be3f36717d508bfded042ea86) (int64_t local_time_ns)const | Convert a local time to autopilot time.
+std::optional< int64_t > | [autopilot_to_local_time_ns](#classmavsdk_1_1_system_1a676648e708ddea2ed8c9e7dfe25ab976) (int64_t autopilot_time_ns)const | Convert an autopilot time to local time.
 [Autopilot](namespacemavsdk.md#namespacemavsdk_1aba05635d1785223a4d7b457ae0407297) | [autopilot_type](#classmavsdk_1_1_system_1af3ded5464f6025f5d31955e100e15894) () const | Get autopilot type.
 [Vehicle](namespacemavsdk.md#namespacemavsdk_1a9e3a3a502dc8313cb931a8a44cc6f95b) | [vehicle_type](#classmavsdk_1_1_system_1aababe0d2e6c91aef11a06dcdbccdf69e) () const | Get vehicle type.
 const System & | [operator=](#classmavsdk_1_1_system_1ace4603ebad199e8619876993a2ad5237) (const System &)=delete | Equality operator (object is not copyable).
@@ -356,6 +364,60 @@ void mavsdk::System::enable_timesync()
 
 Enable time synchronization using the TIMESYNC messages.
 
+Sends TIMESYNC requests and estimates the offset and drift of the autopilot clock against the [Mavsdk](classmavsdk_1_1_mavsdk.md) instance's local time base: `std::chrono::steady_clock` (`CLOCK_MONOTONIC` on Linux), unless a steady time source was passed to the [Mavsdk](classmavsdk_1_1_mavsdk.md) constructor. See [timesync_status()](classmavsdk_1_1_system.md#classmavsdk_1_1_system_1ab4e145da12fc6ccd9ea3e2c55eee1192).
+
+
+After the autopilot (re)connects, requests go out at about 10 Hz for 10 to 30 s, until the uncertainty is down to 2 ms, then at about 1 Hz. Each interval gets a random extra delay of up to 20 ms, so that requests do not all meet the same phase of the autopilot's main loop. Call this as early as possible: the estimate needs a few seconds of requests, and is good to a millisecond or better after about 5 s.
+
+### timesync_status() {#classmavsdk_1_1_system_1ab4e145da12fc6ccd9ea3e2c55eee1192}
+```cpp
+TimesyncStatus mavsdk::System::timesync_status() const
+```
+
+
+Get the state of the TIMESYNC estimate.
+
+Requires [enable_timesync()](classmavsdk_1_1_system.md#classmavsdk_1_1_system_1a7c7177fb0789aefbfb375f4bb12ce824).
+
+**Returns**
+
+&emsp;[TimesyncStatus](structmavsdk_1_1_system_1_1_timesync_status.md) - the current estimate; `valid` is false until enough round trips arrived.
+
+### local_to_autopilot_time_ns() {#classmavsdk_1_1_system_1a0320da2be3f36717d508bfded042ea86}
+```cpp
+std::optional< int64_t > mavsdk::System::local_to_autopilot_time_ns(int64_t local_time_ns) const
+```
+
+
+Convert a local time to autopilot time.
+
+The local time is in the [Mavsdk](classmavsdk_1_1_mavsdk.md) instance's local time base: by default `std::chrono::steady_clock` (`CLOCK_MONOTONIC` on Linux), or the steady time source passed to the [Mavsdk](classmavsdk_1_1_mavsdk.md) constructor.
+
+**Parameters**
+
+* int64_t **local_time_ns** - local time in ns since the epoch of that time base.
+
+**Returns**
+
+&emsp;std::optional< int64_t > - the autopilot time in ns (the clock it uses in TIMESYNC, its boot time for ArduPilot and PX4), or nothing while [timesync_status()](classmavsdk_1_1_system.md#classmavsdk_1_1_system_1ab4e145da12fc6ccd9ea3e2c55eee1192) is not valid.
+
+### autopilot_to_local_time_ns() {#classmavsdk_1_1_system_1a676648e708ddea2ed8c9e7dfe25ab976}
+```cpp
+std::optional< int64_t > mavsdk::System::autopilot_to_local_time_ns(int64_t autopilot_time_ns) const
+```
+
+
+Convert an autopilot time to local time.
+
+The local time is in the [Mavsdk](classmavsdk_1_1_mavsdk.md) instance's local time base: by default `std::chrono::steady_clock` (`CLOCK_MONOTONIC` on Linux), or the steady time source passed to the [Mavsdk](classmavsdk_1_1_mavsdk.md) constructor.
+
+**Parameters**
+
+* int64_t **autopilot_time_ns** - autopilot time in ns, e.g. a MAVLink `time_usec` times 1000.
+
+**Returns**
+
+&emsp;std::optional< int64_t > - the local time in ns since the epoch of that time base, or nothing while [timesync_status()](classmavsdk_1_1_system.md#classmavsdk_1_1_system_1ab4e145da12fc6ccd9ea3e2c55eee1192) is not valid.
 
 ### autopilot_type() {#classmavsdk_1_1_system_1af3ded5464f6025f5d31955e100e15894}
 ```cpp

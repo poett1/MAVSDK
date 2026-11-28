@@ -51,10 +51,18 @@ struct TlogFile {
 
 template class MAVSDK_TEMPL_INST CallbackList<>;
 
-MavsdkImpl::MavsdkImpl(const Mavsdk::Configuration& configuration) :
+MavsdkImpl::MavsdkImpl(
+    const Mavsdk::Configuration& configuration,
+    SteadyTimeSource steady_time_source,
+    std::chrono::nanoseconds steady_time_resolution) :
     timeout_handler(time),
     call_every_handler(time)
 {
+    // Install the time source before anything reads the clock: the timer poll and the
+    // heartbeat entry below keep time points in it. It stays fixed for the lifetime of the
+    // instance, as CallEveryHandler and TimeoutHandler entries keep time points in it.
+    time.set_steady_time_source(std::move(steady_time_source), steady_time_resolution);
+
     LogInfo("MAVSDK version: {}", mavsdk_version);
 
     if (const char* env_p = std::getenv("MAVSDK_CALLBACK_DEBUGGING")) {
@@ -1674,17 +1682,26 @@ void MavsdkImpl::schedule_timers_poll()
         }
     }
 
-    auto wait = MAX_TIMERS_POLL_WAIT;
+    const auto max_wait =
+        time.has_steady_time_source() ? MAX_TIMERS_POLL_WAIT_TIME_SOURCE : MAX_TIMERS_POLL_WAIT;
+    auto wait = max_wait;
     if (next) {
         const auto now = time.steady_time();
-        if (*next <= now) {
+        if (*next < now) {
             wait = std::chrono::milliseconds(0);
+        } else if (*next >= Time::saturating_add(now, max_wait)) {
+            // Far off (or saturated at the end of the range): no need to compute how far,
+            // which could overflow.
+            wait = max_wait;
         } else {
-            // Round up by a millisecond: run_once() only fires a timeout once its deadline
-            // is strictly in the past, so waking exactly on it would just re-arm at zero.
+            // Round up to the next whole millisecond after the deadline: the handlers only
+            // run an entry once its deadline is strictly in the past, so waking exactly on
+            // it would just re-arm at zero. A deadline that is reached but not past, which
+            // a paused time source can hold for as long as it likes, so waits at least a
+            // millisecond (of wall time) before looking again.
             const auto until = std::chrono::duration_cast<std::chrono::milliseconds>(*next - now) +
                                std::chrono::milliseconds(1);
-            wait = std::min(until, MAX_TIMERS_POLL_WAIT);
+            wait = std::min(until, max_wait);
         }
     }
 

@@ -46,6 +46,7 @@ Type | Name | Description
 ---: | --- | ---
 &nbsp; | [Mavsdk](#classmavsdk_1_1_mavsdk_1ab10a870a7b8d1f8dae5c53c23c3fc596) ()=delete | Default constructor without configuration, no longer recommended.
 &nbsp; | [Mavsdk](#classmavsdk_1_1_mavsdk_1a02b160aa2717f7064d2517e00065e6ac) ([Configuration](classmavsdk_1_1_mavsdk_1_1_configuration.md) configuration) | Constructor with configuration.
+&nbsp; | [Mavsdk](#classmavsdk_1_1_mavsdk_1a54882dd296985771ba051aad5a18fcc9) ([Configuration](classmavsdk_1_1_mavsdk_1_1_configuration.md) configuration, std::function< std::chrono::nanoseconds()> steady_time_source) | Constructor with configuration and a local time base other than std::chrono::steady_clock.
 &nbsp; | [~Mavsdk](#classmavsdk_1_1_mavsdk_1ac1549f715d6857711b9b9e364a4ca351) () | Destructor.
 std::string | [version](#classmavsdk_1_1_mavsdk_1a8fdb97695762d06fd2bccfc6309943fa) () const | Returns the version of MAVSDK.
 [ConnectionResult](namespacemavsdk.md#namespacemavsdk_1a0bad93f6d037051ac3906a0bcc09f992) | [add_any_connection](#classmavsdk_1_1_mavsdk_1a405041a5043c610c86540de090626d97) (const std::string & connection_url, [ForwardingOption](namespacemavsdk.md#namespacemavsdk_1a7066729108eae8a605d4dd169e4581b9) forwarding_option=ForwardingOption::ForwardingOff) | Adds Connection via URL.
@@ -109,6 +110,39 @@ Constructor with configuration.
 **Parameters**
 
 * [Configuration](classmavsdk_1_1_mavsdk_1_1_configuration.md) **configuration** - [Configuration](classmavsdk_1_1_mavsdk_1_1_configuration.md) to use in MAVSDK instance.
+
+### Mavsdk() {#classmavsdk_1_1_mavsdk_1a54882dd296985771ba051aad5a18fcc9}
+```cpp
+mavsdk::Mavsdk::Mavsdk(Configuration configuration, std::function< std::chrono::nanoseconds()> steady_time_source)
+```
+
+
+Constructor with configuration and a local time base other than std::chrono::steady_clock.
+
+Timeouts, periodic calls and time synchronization then use `steady_time_source` instead of std::chrono::steady_clock, for example the clock of a simulation that runs faster or slower than real time or pauses. The local times used and returned by [System::timesync_status()](classmavsdk_1_1_system.md#classmavsdk_1_1_system_1ab4e145da12fc6ccd9ea3e2c55eee1192), [System::local_to_autopilot_time_ns()](classmavsdk_1_1_system.md#classmavsdk_1_1_system_1a0320da2be3f36717d508bfded042ea86) and [System::autopilot_to_local_time_ns()](classmavsdk_1_1_system.md#classmavsdk_1_1_system_1a676648e708ddea2ed8c9e7dfe25ab976) are then in this time base as well.
+
+
+Time-since-boot fields that MAVSDK fills in (such as `time_boot_ms` in the messages it sends) count from the first reading of `steady_time_source`, taken here, so they start at 0 whatever the source's epoch is. A forward step of the source that skips several intervals of a periodic message (such as the heartbeat) sends it once, not once per skipped interval.
+
+
+The time source can only be set here, at construction, and stays fixed for the lifetime of the instance. A clock that jumps backwards (e.g. a simulation reset) needs a new [Mavsdk](classmavsdk_1_1_mavsdk.md) instance.
+
+
+The function must be thread-safe and monotonic. It is called very often, on MAVSDK's internal threads and on API threads, sometimes while internal locks are held. It must be fast, must not block and must not call into MAVSDK.
+
+
+Its readings may use the whole range of std::chrono::nanoseconds. Deadlines that would lie beyond the end of that range saturate at its end rather than wrapping around: a source reading near the top of the range does not make timeouts and periodic calls fire early or spin, but those due past the end never come.
+
+
+The timeout of the blocking [first_autopilot()](classmavsdk_1_1_mavsdk.md#classmavsdk_1_1_mavsdk_1aa1bcb865693dbd140478e75ce58699b7) is measured on the wall clock, as a cap on how long it blocks; [first_autopilot_async()](classmavsdk_1_1_mavsdk.md#classmavsdk_1_1_mavsdk_1a2b4a83eefa152e4b78fc54166715cd65) follows the time source.
+
+
+Some timing still uses the wall clock, such as the UDP remote expiry, FTP progress and the telemetry server's rate limiting (all on std::chrono::steady_clock), the autopilot time estimate (anchored to std::chrono::system_clock and realigned only at time synchronization samples) and a few plugin-internal timers (e.g. the offboard mode-change grace period).
+
+**Parameters**
+
+* [Configuration](classmavsdk_1_1_mavsdk_1_1_configuration.md) **configuration** - [Configuration](classmavsdk_1_1_mavsdk_1_1_configuration.md) to use in MAVSDK instance.
+* std::function< std::chrono::nanoseconds()> **steady_time_source** - Function returning the current time since an arbitrary epoch. An empty function uses std::chrono::steady_clock, as the constructor without it does.
 
 ### ~Mavsdk() {#classmavsdk_1_1_mavsdk_1ac1549f715d6857711b9b9e364a4ca351}
 ```cpp
@@ -424,6 +458,11 @@ This requires a MAVLink component with component ID 1 sending heartbeats.
 
 
 ::: info
+The timeout is measured on the wall clock (std::chrono::steady_clock), even with a steady time source passed to the constructor. It is a cap on how long this call blocks, which also holds when the thread that delivers callbacks is blocked, e.g. because this is called from a callback. With a time source that can run slower than wall time or pause, discovery may get less of that time than the timeout: use [first_autopilot_async()](classmavsdk_1_1_mavsdk.md#classmavsdk_1_1_mavsdk_1a2b4a83eefa152e4b78fc54166715cd65), whose timeout follows the time source, or a larger timeout.
+:::
+
+
+::: info
 The returned [System](classmavsdk_1_1_system.md) must not outlive this [Mavsdk](classmavsdk_1_1_mavsdk.md) instance. It holds a reference back into it, so using a [System](classmavsdk_1_1_system.md) after its [Mavsdk](classmavsdk_1_1_mavsdk.md) is gone is a use-after-free, and so is merely letting it be destroyed. The same applies to any plugin constructed from it.
 :::
 
@@ -460,7 +499,7 @@ The same lifetime rule as for [first_autopilot()](classmavsdk_1_1_mavsdk.md#clas
 
 **Parameters**
 
-* double **timeout_s** - A timeout in seconds. A timeout of 0 checks once without waiting. A negative timeout will wait forever.
+* double **timeout_s** - A timeout in seconds, measured on the steady time source if one was passed to the constructor. A timeout of 0 checks once without waiting. A negative timeout will wait forever.
 * const [FirstAutopilotCallback](classmavsdk_1_1_mavsdk.md#classmavsdk_1_1_mavsdk_1a20280a8f4561c43c216efb6a82c96afe)& **callback** - Callback to receive the result.
 
 **Returns**

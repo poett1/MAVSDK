@@ -1,5 +1,6 @@
 #pragma once
 
+#include <chrono>
 #include <string>
 #include <memory>
 #include <optional>
@@ -195,6 +196,14 @@ public:
      *
      * @return A system or nothing if nothing was discovered within the timeout.
      *
+     * @note The timeout is measured on the wall clock (std::chrono::steady_clock), even
+     *       with a steady time source passed to the constructor. It is a cap on how long
+     *       this call blocks, which also holds when the thread that delivers callbacks is
+     *       blocked, e.g. because this is called from a callback. With a time source that
+     *       can run slower than wall time or pause, discovery may get less of that time
+     *       than the timeout: use first_autopilot_async(), whose timeout follows the time
+     *       source, or a larger timeout.
+     *
      * @note The returned System must not outlive this Mavsdk instance. It holds a reference
      *       back into it, so using a System after its Mavsdk is gone is a use-after-free,
      *       and so is merely letting it be destroyed. The same applies to any plugin
@@ -228,7 +237,8 @@ public:
      * @note This requires a MAVLink component with component ID 1 sending
      *       heartbeats.
      *
-     * @param timeout_s A timeout in seconds.
+     * @param timeout_s A timeout in seconds, measured on the steady time source if one was
+     *                  passed to the constructor.
      *                  A timeout of 0 checks once without waiting.
      *                  A negative timeout will wait forever.
      * @param callback Callback to receive the result.
@@ -442,6 +452,79 @@ public:
      * @param configuration Configuration to use in MAVSDK instance.
      */
     Mavsdk(Configuration configuration);
+
+    /**
+     * @brief Constructor with configuration and a local time base other than
+     * std::chrono::steady_clock.
+     *
+     * Timeouts, periodic calls and time synchronization then use `steady_time_source`
+     * instead of std::chrono::steady_clock, for example the clock of a simulation that
+     * runs faster or slower than real time or pauses. The local times used and returned
+     * by System::timesync_status(), System::local_to_autopilot_time_ns() and
+     * System::autopilot_to_local_time_ns() are then in this time base as well.
+     *
+     * Time-since-boot fields that MAVSDK fills in (such as `time_boot_ms` in the messages
+     * it sends) count from the first reading of `steady_time_source`, taken here, so they
+     * start at 0 whatever the source's epoch is. A forward step of the source that skips
+     * several intervals of a periodic message (such as the heartbeat) sends it once, not
+     * once per skipped interval.
+     *
+     * The time source can only be set here, at construction, and stays fixed for the
+     * lifetime of the instance. A clock that jumps backwards (e.g. a simulation reset)
+     * needs a new Mavsdk instance.
+     *
+     * The function must be thread-safe and monotonic. It is called very often, on
+     * MAVSDK's internal threads and on API threads, sometimes while internal locks are
+     * held. It must be fast, must not block and must not call into MAVSDK.
+     *
+     * Its readings may use the whole range of std::chrono::nanoseconds. Deadlines that
+     * would lie beyond the end of that range saturate at its end rather than wrapping
+     * around: a source reading near the top of the range does not make timeouts and
+     * periodic calls fire early or spin, but those due past the end never come.
+     *
+     * The timeout of the blocking first_autopilot() is measured on the wall clock, as a
+     * cap on how long it blocks; first_autopilot_async() follows the time source.
+     *
+     * Some timing still uses the wall clock, such as the UDP remote expiry, FTP progress
+     * and the telemetry server's rate limiting (all on std::chrono::steady_clock), the
+     * autopilot time estimate (anchored to std::chrono::system_clock and realigned only at
+     * time synchronization samples) and a few plugin-internal timers (e.g. the offboard
+     * mode-change grace period).
+     *
+     * @param configuration Configuration to use in MAVSDK instance.
+     * @param steady_time_source Function returning the current time since an arbitrary
+     * epoch. An empty function uses std::chrono::steady_clock, as the constructor without
+     * it does.
+     */
+    Mavsdk(
+        Configuration configuration, std::function<std::chrono::nanoseconds()> steady_time_source);
+
+    /**
+     * @brief Constructor with configuration, a local time base other than
+     * std::chrono::steady_clock, and the resolution of that time base.
+     *
+     * The same as Mavsdk(Configuration, std::function<std::chrono::nanoseconds()>), for a
+     * coarse or stepped clock, e.g. a simulated clock that advances in whole milliseconds.
+     * Its readings may be off from the true time by up to `steady_time_resolution`.
+     *
+     * Time synchronization takes that into account: a TIMESYNC request and reply read at
+     * the same step of the clock do not pin the offset to the autopilot clock exactly, but
+     * only to within the resolution, and System::TimesyncStatus::uncertainty_ns includes
+     * it. Without it, such exchanges look exact, which yields a spurious drift (one step
+     * over the time between two of them) and, with any real drift, exchanges that seem
+     * inconsistent and get dropped.
+     *
+     * @param configuration Configuration to use in MAVSDK instance.
+     * @param steady_time_source Function returning the current time since an arbitrary
+     * epoch. An empty function uses std::chrono::steady_clock, as the constructor without
+     * it does.
+     * @param steady_time_resolution The step of `steady_time_source`. Values below 1 ns
+     * count as 1 ns, which is what the other constructors assume.
+     */
+    Mavsdk(
+        Configuration configuration,
+        std::function<std::chrono::nanoseconds()> steady_time_source,
+        std::chrono::nanoseconds steady_time_resolution);
 
     /**
      * @brief Destructor.

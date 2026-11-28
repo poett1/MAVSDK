@@ -11,6 +11,21 @@ Mavsdk::Mavsdk(Configuration configuration)
     _impl = std::make_shared<MavsdkImpl>(configuration);
 }
 
+Mavsdk::Mavsdk(
+    Configuration configuration, std::function<std::chrono::nanoseconds()> steady_time_source)
+{
+    _impl = std::make_shared<MavsdkImpl>(configuration, std::move(steady_time_source));
+}
+
+Mavsdk::Mavsdk(
+    Configuration configuration,
+    std::function<std::chrono::nanoseconds()> steady_time_source,
+    std::chrono::nanoseconds steady_time_resolution)
+{
+    _impl = std::make_shared<MavsdkImpl>(
+        configuration, std::move(steady_time_source), steady_time_resolution);
+}
+
 Mavsdk::~Mavsdk() = default;
 
 std::string Mavsdk::version() const
