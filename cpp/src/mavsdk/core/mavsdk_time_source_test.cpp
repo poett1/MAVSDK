@@ -110,6 +110,53 @@ TEST(TimeSource, CallEveryRunsOnceTheSourcePassesItsNextDeadline)
     EXPECT_EQ(calls, 2);
 }
 
+// A time source may read anywhere in the range of a signed 64-bit nanosecond count. With a
+// reading half a second below the top of it, a 1 s deadline does not fit: it saturates at
+// the end of the range instead of wrapping around into the past, where the owner's timer
+// poll would find it already due but run_once() would find nothing to do, over and over.
+TEST(TimeSource, DeadlinesNearTheTopOfTheRangeSaturate)
+{
+    static constexpr int64_t frozen_ns = std::numeric_limits<int64_t>::max() - 500'000'000;
+    Time time;
+    time.set_steady_time_source([]() { return std::chrono::nanoseconds(frozen_ns); });
+    const auto now = time.steady_time();
+    ASSERT_EQ(now.time_since_epoch(), std::chrono::nanoseconds(frozen_ns));
+
+    EXPECT_EQ(time.steady_time_in_future(1.0), SteadyTimePoint::max());
+    EXPECT_EQ(time.steady_time_in_future(0.25), now + 250ms);
+    auto shifted = now;
+    Time::shift_steady_time_by(shifted, 1.0);
+    EXPECT_EQ(shifted, SteadyTimePoint::max());
+    EXPECT_EQ(Time::saturating_add(SteadyTimePoint::min() + 1s, -2s), SteadyTimePoint::min());
+    EXPECT_EQ(Time::saturating_add(now, -1s), now - 1s);
+
+    // A periodic call, such as the heartbeat: it runs once straightaway, and its next
+    // deadline is not in the past, so nothing is due until the source moves on.
+    CallEveryHandler call_every(time);
+    int calls = 0;
+    [[maybe_unused]] const auto call_every_cookie = call_every.add([&calls]() { ++calls; }, 1.0);
+    call_every.run_once();
+    EXPECT_EQ(calls, 1);
+    const auto next_call = call_every.next_deadline();
+    ASSERT_TRUE(next_call);
+    EXPECT_EQ(*next_call, SteadyTimePoint::max());
+    EXPECT_GT(*next_call, now);
+    for (int i = 0; i < 10; ++i) {
+        call_every.run_once();
+    }
+    EXPECT_EQ(calls, 1);
+
+    // A one-shot timeout: due at the end of the range, not straightaway.
+    TimeoutHandler timeouts(time);
+    bool fired = false;
+    [[maybe_unused]] const auto timeout_cookie = timeouts.add([&fired]() { fired = true; }, 1.0);
+    const auto next_timeout = timeouts.next_deadline();
+    ASSERT_TRUE(next_timeout);
+    EXPECT_EQ(*next_timeout, SteadyTimePoint::max());
+    timeouts.run_once();
+    EXPECT_FALSE(fired);
+}
+
 namespace {
 
 // A clock the test sets by hand, without a time source: the Time that CallEveryHandler

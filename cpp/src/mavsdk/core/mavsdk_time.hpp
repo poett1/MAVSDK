@@ -39,8 +39,21 @@ public:
     double elapsed_since_s(const SteadyTimePoint& since);
     uint64_t elapsed_ms() const;
     uint64_t elapsed_us() const;
+    // Now plus duration_s, rounded to whole milliseconds. Saturates like saturating_add().
     SteadyTimePoint steady_time_in_future(double duration_s);
+    // Shifts time by offset_s, rounded to whole milliseconds. Saturates like
+    // saturating_add().
     static void shift_steady_time_by(SteadyTimePoint& time, double offset_s);
+
+    // time + offset, but clamped to SteadyTimePoint::min() or max() where the sum would
+    // overflow. A time source may read anywhere in the range, so a deadline computed from
+    // a reading near the top of it saturates at max() (and so does not come before the
+    // source reaches max()) rather than wrapping around into the past.
+    static SteadyTimePoint saturating_add(SteadyTimePoint time, SteadyTimePoint::duration offset);
+    // seconds rounded to the nearest whole multiple of resolution, clamped to the range of
+    // SteadyTimePoint::duration. NaN gives zero.
+    static SteadyTimePoint::duration
+    rounded_duration(double seconds, SteadyTimePoint::duration resolution);
     // elapsed_s() as a uint32_t millisecond count such as MAVLink's time_boot_ms: wraps
     // around after 2^32 ms (about 49.7 days) and is 0 for negative or non-finite input.
     static uint32_t to_time_boot_ms(double elapsed_s);

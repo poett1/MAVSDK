@@ -115,8 +115,7 @@ std::optional<SteadyTimePoint> CallEveryHandler::earliest_with_lock() const
 
 SteadyTimePoint::duration CallEveryHandler::interval_duration(const Entry& entry)
 {
-    return std::chrono::duration_cast<SteadyTimePoint::duration>(
-        std::chrono::nanoseconds(std::llround(entry.interval_s * 1e9)));
+    return Time::rounded_duration(entry.interval_s, SteadyTimePoint::duration(1));
 }
 
 SteadyTimePoint CallEveryHandler::due_time(const Entry& entry) const
@@ -124,7 +123,11 @@ SteadyTimePoint CallEveryHandler::due_time(const Entry& entry) const
     // At the steady clock's precision, like the elapsed time run_once() compares with the
     // interval: rounding to whole milliseconds would report a 100.4 ms interval due after
     // 100 ms, and a timer armed for that would wake up to nothing.
-    return entry.last_time + interval_duration(entry);
+    //
+    // Saturating: with a time source reading near the top of the range, a plain sum would
+    // wrap around into the past, and the owner's timer would spin on a deadline that
+    // run_once() never finds due.
+    return Time::saturating_add(entry.last_time, interval_duration(entry));
 }
 
 void CallEveryHandler::set_wakeup_callback(std::function<void()> callback)

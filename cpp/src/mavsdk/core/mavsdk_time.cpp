@@ -97,15 +97,50 @@ double Time::elapsed_since_s(const SteadyTimePoint& since)
 
 SteadyTimePoint Time::steady_time_in_future(double duration_s)
 {
-    auto now = steady_time();
-    // llround instead of a truncating cast: e.g. 1.001 * 1e3 is
-    // 1000.999... in double and would truncate to 1000.
-    return now + std::chrono::milliseconds(std::llround(duration_s * 1e3));
+    return saturating_add(
+        steady_time(), rounded_duration(duration_s, std::chrono::milliseconds(1)));
 }
 
 void Time::shift_steady_time_by(SteadyTimePoint& time, double offset_s)
 {
-    time += std::chrono::milliseconds(std::llround(offset_s * 1e3));
+    time = saturating_add(time, rounded_duration(offset_s, std::chrono::milliseconds(1)));
+}
+
+SteadyTimePoint Time::saturating_add(SteadyTimePoint time, SteadyTimePoint::duration offset)
+{
+    using Rep = SteadyTimePoint::duration::rep;
+    const Rep t = time.time_since_epoch().count();
+    const Rep d = offset.count();
+    if (d > 0 && t > std::numeric_limits<Rep>::max() - d) {
+        return SteadyTimePoint::max();
+    }
+    if (d < 0 && t < std::numeric_limits<Rep>::min() - d) {
+        return SteadyTimePoint::min();
+    }
+    return time + offset;
+}
+
+SteadyTimePoint::duration
+Time::rounded_duration(double seconds, SteadyTimePoint::duration resolution)
+{
+    using Duration = SteadyTimePoint::duration;
+    // Whole units per second, so that e.g. milliseconds multiply by exactly 1e3: rounding
+    // instead of truncating then gives 1001 for 1.001 s, which is 1000.999... ms in double.
+    const auto units_per_s = static_cast<double>(
+        std::chrono::duration_cast<Duration>(std::chrono::seconds(1)) / resolution);
+    const double units = std::round(seconds * units_per_s);
+    if (std::isnan(units)) {
+        return Duration::zero();
+    }
+    // As a double this is exact or rounds up (to 2^63), so anything below it converts.
+    const Duration::rep max_units = Duration::max().count() / resolution.count();
+    if (units >= static_cast<double>(max_units)) {
+        return resolution * max_units;
+    }
+    if (units <= -static_cast<double>(max_units)) {
+        return resolution * -max_units;
+    }
+    return resolution * static_cast<Duration::rep>(units);
 }
 
 uint32_t Time::to_time_boot_ms(double elapsed_s)

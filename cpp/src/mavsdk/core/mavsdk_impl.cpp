@@ -1687,6 +1687,10 @@ void MavsdkImpl::schedule_timers_poll()
         const auto now = time.steady_time();
         if (*next < now) {
             wait = std::chrono::milliseconds(0);
+        } else if (*next >= Time::saturating_add(now, max_wait)) {
+            // Far off (or saturated at the end of the range): no need to compute how far,
+            // which could overflow.
+            wait = max_wait;
         } else {
             // Round up to the next whole millisecond after the deadline: the handlers only
             // run an entry once its deadline is strictly in the past, so waking exactly on
